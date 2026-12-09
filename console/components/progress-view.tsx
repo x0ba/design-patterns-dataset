@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { batchList, batchSummary, type BatchRef, type BatchSummary } from '@/lib/data';
+import { batchList, batchSummary, hydrateProposals, type BatchRef, type BatchSummary } from '@/lib/data';
 import { band, BAND_LABEL, codebookHref, enc, fmt, pct, plural } from '@/lib/format';
 import { listProposals } from '../../src/pipeline/proposals.ts';
 import { StateMark } from './marks';
@@ -9,8 +9,8 @@ import { SitesTable } from './sites-table';
 import { SpecimenStrip } from './specimen-strip';
 import { Stats, type StatProps } from './stats';
 
-export function ProgressView({ batch }: { batch?: string }) {
-  const batches = batchList();
+export async function ProgressView({ batch }: { batch?: string }) {
+  const batches = await batchList();
   if (!batches.length) {
     return (
       <div className="empty-state">
@@ -21,7 +21,7 @@ export function ProgressView({ batch }: { batch?: string }) {
     );
   }
   const name = batch ?? batches[0].name;
-  const b = batchSummary(name);
+  const b = await batchSummary(name);
   if (!b) notFound();
   const total = b.sites.length;
   const done = b.counts.labeled + b.counts.flagged;
@@ -31,6 +31,7 @@ export function ProgressView({ batch }: { batch?: string }) {
   const disagreeing = scored.filter((s) => s.agreement!.disagreements).length;
   const statusAlpha = b.irr?.fields.find((f) => f.field === 'pattern.status' || f.label === 'Pattern status')?.alpha ?? null;
   const attention = b.counts.flagged + b.counts.failed;
+  await hydrateProposals();
   const openProposals = listProposals().filter((p) => p.batch === b.batch && p.proposal.status === 'open').length;
 
   const stats: StatProps[] = [

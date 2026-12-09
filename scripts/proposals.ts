@@ -13,6 +13,8 @@
 
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
+import { openStore } from '../src/data-store/index.ts';
+import { P } from '../src/paths.ts';
 import { acceptProposal, deprecateEntry, listProposals, proposalFile, rejectProposal } from '../src/pipeline/proposals.ts';
 
 const { values: opts, positionals } = parseArgs({
@@ -20,6 +22,9 @@ const { values: opts, positionals } = parseArgs({
   options: { note: { type: 'string' }, by: { type: 'string' }, 'replaced-by': { type: 'string' }, all: { type: 'boolean', default: false } },
 });
 const [cmd, a, b] = positionals;
+
+const store = openStore();
+if (store) await store.hydratePrefix('proposals/', (k) => k.endsWith('.yaml') || k.endsWith('.yml'));
 
 try {
   switch (cmd) {
@@ -57,6 +62,7 @@ try {
     default:
       need(false, 'list | show | accept | reject | deprecate');
   }
+  if (store && (cmd === 'accept' || cmd === 'reject')) await store.publishTree(P.proposals, 'proposals');
 } catch (e) {
   console.error((e as Error).message);
   process.exit(1);

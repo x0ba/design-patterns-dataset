@@ -9,9 +9,10 @@ Two pipelines produce labeled UI captures with the same downstream steps:
 
 Both end with `node scripts/label.ts` and `node scripts/irr.ts`, and write to
 `dataset/<batch>/`. Use a **new batch name** for every run (for example
-`gen-002` or `repo-002`). A batch name is the unit of resumability, the
-codebook freeze, and git conflicts: two branches must not write the same batch.
-Use a `scratch-` prefix for experiments; those batches are gitignored.
+`gen-002` or `repo-002`). A batch name is the unit of resumability and the
+codebook freeze. Two people must not replace each other's objects in the same
+batch. Use a `scratch-` prefix for experiments. Run output is a local cache
+plus the object store, not a git commit.
 
 Commands below run from the repository root. They assume `node`, `pnpm`,
 `mise`, `git`, `gh` and the `claude` CLI are on `PATH`.
@@ -43,16 +44,13 @@ existing run instead of starting a duplicate.
 
 ```sh
 # Node 26 and pnpm 12, as pinned in mise.toml (macOS/Homebrew shown; on Linux use
-# your distro's mise and git-lfs packages)
-brew install mise git-lfs
+# your distro's mise package)
+brew install mise
 mise install
 
 # Dependencies and browser
 pnpm install
 pnpm exec playwright install chromium
-
-# Screenshots, builds and transcripts are stored with Git LFS
-git lfs install
 
 # Labeling uses the local Claude Code CLI and its login, not an API key
 claude auth status
@@ -76,6 +74,68 @@ A model-free end-to-end smoke test of capture → raters → IRR:
 pnpm smoke
 rm -rf dataset/dry-run proposals/dry-run
 ```
+
+### Object store
+
+The CLI, the pipeline scripts, and the console share `openStore()` in
+`src/data-store/index.ts`. With no store variables set, reads and writes stay
+on the local disk. With the variables set, a finished pipeline step uploads
+its batch, and the console reads it back.
+
+Keys are repo-relative paths:
+
+```
+dataset/<batch>/sites/<slug>/capture/screenshot.png
+dataset/<batch>/batch.json
+dataset/<batch>/manifest.json
+generated/<batch>/...
+proposals/<batch>/...
+briefs/<batch>.yaml
+briefs/manifest.json
+repos/<batch>/<slug>/...
+```
+
+`dataset/<batch>/manifest.json` (and the same for `generated/`, `proposals/`,
+`repos/`, plus `briefs/manifest.json`) lists `{ key, sha256, size, writer }`.
+Listing a prefix is the index the console uses to find batches. A put of new
+bytes uses `If-None-Match: *`. The same sha256 is a no-op. The same writer may
+replace their own object. A different writer gets an error instead of a silent
+overwrite.
+
+Cloudflare R2:
+
+```sh
+export R2_ACCOUNT_ID=...
+export R2_BUCKET=...
+export R2_ACCESS_KEY_ID=...
+export R2_SECRET_ACCESS_KEY=...
+export DATA_STORE_WRITER=your-name
+```
+
+The endpoint is `https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com`. For MinIO
+or any other S3 API, set the endpoint yourself:
+
+```sh
+export DATA_STORE_ENDPOINT=http://127.0.0.1:9000
+export DATA_STORE_BUCKET=dataset
+export DATA_STORE_ACCESS_KEY_ID=minio
+export DATA_STORE_SECRET_ACCESS_KEY=minio-secret
+export DATA_STORE_FORCE_PATH_STYLE=1
+```
+
+`R2_BUCKET`, `R2_ACCESS_KEY_ID`, and `R2_SECRET_ACCESS_KEY` are accepted as
+aliases of the `DATA_STORE_*` names.
+
+```sh
+node scripts/data-store.ts ls
+node scripts/data-store.ts get dataset/<batch>/sites/<slug>/capture/screenshot.png -o /tmp/shot.png
+node scripts/data-store.ts pull dataset/<batch>/
+node scripts/migrate-to-data-store.ts          # upload and checksum
+node scripts/migrate-to-data-store.ts --apply  # then git rm, no history rewrite
+```
+
+Start the console with the same variables so Collections uploads land in the
+bucket and the batch pages can read them.
 
 ### Configuration files
 
@@ -444,9 +504,9 @@ dataset/<batch>/
 proposals/<batch>/<id>.yaml  agent proposals, merged across raters and sites
 ```
 
-Commit a batch when its run has finished, so committed `status.json` files are
-terminal states. Labels, consensus, agreement, IRR and status JSON stay in plain
-git; screenshots, builds and transcripts go through Git LFS.
+A finished run uploads that batch to the object store. The paths above are the
+local cache and the object keys. `sites/<batch>.yaml` and `repos/<batch>.yaml`
+stay in git.
 
 ---
 

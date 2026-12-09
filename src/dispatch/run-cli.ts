@@ -1,6 +1,7 @@
 // Shared entry wrapper for every `node scripts/…` pipeline step the console can run.
 // Registers the process in dataset/.control/, tees logs, records status, honors dedupe.
 
+import { hydrateRun, publishRun } from '../data-store/runs.ts';
 import { beginCliJob, teeCliLog } from './cli.ts';
 import type { CreateJobInput } from './types.ts';
 
@@ -18,6 +19,7 @@ export async function withCliDispatch(input: CreateJobInput, fn: () => void | Pr
   };
   process.once('SIGTERM', onSig);
   try {
+    await hydrateRun(input);
     await fn();
   } catch (e) {
     code = 1;
@@ -25,6 +27,12 @@ export async function withCliDispatch(input: CreateJobInput, fn: () => void | Pr
   } finally {
     process.removeListener('SIGTERM', onSig);
     stopLog();
+    try {
+      await publishRun(input);
+    } catch (e) {
+      console.error(`object store: ${(e as Error).message ?? e}`);
+      if (code === 0) code = 1;
+    }
     await cli?.release(code);
   }
   process.exit(code);

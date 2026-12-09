@@ -1,9 +1,9 @@
 import { CodebookList, type ListEntry } from '@/components/codebook-list';
-import { codebookBundle, codebookUsage } from '@/lib/data';
+import { codebookBundle, codebookUsage, hydrateProposals } from '@/lib/data';
 import { plural } from '@/lib/format';
 import { listProposals } from '../../../src/pipeline/proposals.ts';
 
-export default function CodebookLayout({ children }: { children: React.ReactNode }) {
+export default async function CodebookLayout({ children }: { children: React.ReactNode }) {
   const cb = codebookBundle();
   if (!cb) {
     return (
@@ -14,7 +14,8 @@ export default function CodebookLayout({ children }: { children: React.ReactNode
       </div>
     );
   }
-  const usage = codebookUsage();
+  const usage = await codebookUsage();
+  await hydrateProposals();
   const open: Record<string, number> = {};
   for (const p of listProposals()) if (p.proposal.status === 'open') open[p.proposal.id] = (open[p.proposal.id] ?? 0) + 1;
   const entries: ListEntry[] = cb.entries.map((e) => ({

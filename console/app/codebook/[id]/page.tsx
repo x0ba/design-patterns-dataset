@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Instances, type DimDef, type Kid } from '@/components/instances';
-import { codebookBundle, codebookInstances, codebookUsage } from '@/lib/data';
+import { codebookBundle, codebookInstances, codebookUsage, hydrateProposals } from '@/lib/data';
 import { codebookHref, plural, siteHref } from '@/lib/format';
 import { listProposals } from '../../../../src/pipeline/proposals.ts';
 
@@ -20,11 +20,12 @@ export default async function EntryPage({ params }: PageProps<'/codebook/[id]'>)
   const cb = codebookBundle();
   const e = await entryOf(params);
   if (!cb || !e) notFound();
-  const usageAll = codebookUsage();
+  const usageAll = await codebookUsage();
   const usage = usageAll.patterns;
   const u = usage[e.id];
+  await hydrateProposals();
   const props = listProposals().filter((p) => p.proposal.id === e.id);
-  const instances = codebookInstances(e.id) ?? [];
+  const instances = (await codebookInstances(e.id)) ?? [];
   const children = cb.entries.filter((x) => x.parent === e.id);
   const kids: Kid[] = children.map((c) => ({ id: c.id, name: c.name, level: c.level, definition: c.definition, deprecated: !!c.deprecated, sites: usage[c.id]?.sites ?? 0 }));
   // Dimension definitions for every pattern an instance carries, so the drawer can name values.

@@ -237,10 +237,9 @@ Quality of design matters, but diversity across domains is the priority.
 ## Implementation
 
 Node ≥ 23.6 runs the TypeScript directly (no build step). Dependencies are
-managed with pnpm. Run output is stored with Git LFS. Setup:
+managed with pnpm. Run output lives in the object store (see Versioning data). Setup:
 
 ```sh
-brew install git-lfs && git lfs install   # once per machine, before cloning or pulling data
 pnpm install
 pnpm exec playwright install chromium
 claude auth status                  # real labeling runs use the local Claude Code CLI and its login
@@ -312,28 +311,21 @@ src/                   library code (codebook, pipeline, irr); scripts/ are thin
 
 ### Versioning data
 
-`dataset/`, `generated/` and `proposals/` are committed. Screenshots, built
-bundles (`out/`), fonts and transcripts go through Git LFS (`.gitattributes`);
-labels, consensus, agreement, IRR and status JSON stay plain git so they diff.
-Run `git lfs install` once per machine (see Setup above).
+Run output is not in git. Captures, labels, transcripts, IRR, generated apps,
+proposals, briefs, and `repos/<batch>/<slug>/` (including `ui-capture` and
+setup patches) go to an S3-compatible bucket. See
+[Object store](docs/running-pipelines.md#object-store) for the environment
+variables and the MinIO stand-in.
 
-Every run writes only under its own batch name (`dataset/<batch>/`,
-`generated/<batch>/`, `proposals/<batch>/`, `sites/<batch>.yaml`), so the
-rules that keep branches merging cleanly are about batch names:
+`sites/<batch>.yaml` and `repos/<batch>.yaml` stay in git. They name the batch.
+`codebook/` stays in git. Accepting a proposal edits it.
 
-1. **A batch lives on one branch.** Start a new batch name on a branch instead
-   of re-running an existing batch there. Two branches that write different
-   batches touch disjoint paths and merge without conflicts. Two branches that
-   both write the same batch conflict on LFS files, which cannot be merged —
-   you can only keep one side.
-2. **Experiments use `scratch-<name>`.** Those batches are gitignored, so a test
-   branch can run anything without producing data to merge. Rename to a real
-   batch (or re-run) once the result is worth keeping.
-3. **Commit a batch when its run has finished**, not mid-run, so committed
-   `status.json` files are terminal states.
-4. Accepting proposals edits `codebook/` (entries, `VERSION`, `CHANGELOG.md`).
-   Those are the only data-driven changes that can genuinely conflict; resolve
-   them like code, then rebuild `dist/`.
+Object keys are the repo-relative paths (`dataset/<batch>/sites/<slug>/...`).
+Two writers can add different keys in one batch. A put that would replace
+someone else's bytes fails. Use a new batch name to collect a separate copy.
+Set `DATA_STORE_WRITER` to a stable id if you continue a batch from another machine.
+
+`pnpm smoke` still writes `dataset/dry-run/`, which is only a local cache.
 
 ### How a site is labeled
 
@@ -452,7 +444,7 @@ software functions, and the same labeling pipeline adds the codebook semantics.
    harness serves `./out` the way labeling will and opens it at 1440×900. A
    missing, blank or erroring build goes back to the same session as a
    follow-up (up to `repairRounds`). Output goes to `generated/<batch>/<slug>/`
-   (versioned, binaries in Git LFS): `out/`, `src/` (without node_modules), `preview.png`,
+   (uploaded with the batch): `out/`, `src/` (without node_modules), `preview.png`,
    `transcript.jsonl` and `generation.json` (brief, generator, prompt,
    verification, cost, chosen dependencies). Afterwards it writes
    `sites/<batch>.yaml` with one entry per successful build.

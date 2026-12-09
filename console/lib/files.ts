@@ -1,6 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { P } from '../../src/paths.ts';
+import { openStore } from '../../src/data-store/index.ts';
+import { lfsPointer } from './data';
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -10,17 +13,45 @@ const TYPES: Record<string, string> = {
 
 /**
  * Streams `root/<segments>`, refusing anything that resolves outside `root`.
- * Files carry an ETag from their size and mtime, so the browser revalidates
- * each view (the pipeline rewrites them) but gets a 304 instead of the whole
- * file when nothing changed. That matters over a slow port forward.
+ * A missing file or a Git LFS pointer is read from the object store when one
+ * is configured. Local files carry an ETag from size and mtime.
  */
-export function serveFile(req: Request, root: string, segments: string[]) {
+export async function serveFile(req: Request, root: string, segments: string[]) {
   const base = path.resolve(root);
   const file = path.resolve(base, ...segments);
-  const stat = file.startsWith(base + path.sep) ? fs.statSync(file, { throwIfNoEntry: false }) : undefined;
-  if (!stat?.isFile()) return Response.json({ error: 'not found' }, { status: 404 });
+  if (file !== base && !file.startsWith(base + path.sep)) return Response.json({ error: 'not found' }, { status: 404 });
+  const rel = path.relative(P.root, file).split(path.sep).join('/');
+  const stat = fs.statSync(file, { throwIfNoEntry: false });
+  const download = new URL(req.url).searchParams.has('download');
+  const filename = path.basename(file);
+
+  if (!stat?.isFile() || lfsPointer(file)) {
+    const store = openStore();
+    if (!store) return Response.json({ error: 'not found' }, { status: 404 });
+    const got = await store.getBytes(rel);
+    if (!got) return Response.json({ error: 'not found' }, { status: 404 });
+    if (!stat) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const tmp = `${file}.${process.pid}.part`;
+      fs.writeFileSync(tmp, got.body);
+      fs.renameSync(tmp, file);
+    }
+    const etag = `"${got.sha256}"`;
+    if (req.headers.get('if-none-match') === etag) return new Response(null, { status: 304, headers: { etag } });
+    const headers: Record<string, string> = {
+      etag,
+      'cache-control': 'no-cache',
+      'content-type': TYPES[path.extname(file)] ?? 'application/octet-stream',
+      'content-length': String(got.size),
+    };
+    if (download) headers['content-disposition'] = `attachment; filename="${filename}"`;
+    const bytes = new Uint8Array(got.body.buffer, got.body.byteOffset, got.body.byteLength);
+    return new Response(bytes, { headers });
+  }
+
   const etag = `W/"${stat.size.toString(36)}-${Math.floor(stat.mtimeMs).toString(36)}"`;
-  const headers = { etag, 'last-modified': stat.mtime.toUTCString(), 'cache-control': 'no-cache' };
+  const headers: Record<string, string> = { etag, 'last-modified': stat.mtime.toUTCString(), 'cache-control': 'no-cache' };
+  if (download) headers['content-disposition'] = `attachment; filename="${filename}"`;
   const match = req.headers.get('if-none-match');
   if (match && match.split(',').some((t) => t.trim() === etag || t.trim() === '*')) {
     return new Response(null, { status: 304, headers });
