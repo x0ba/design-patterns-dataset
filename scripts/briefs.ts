@@ -14,6 +14,7 @@ import { P } from '../src/paths.ts';
 import { loadBundle } from '../src/pipeline/label.ts';
 import { CONTEXTS, frameArchetypes, frameDomains, planCells, readGenerationConfig, writeBriefFile, writeBriefs } from '../src/generate/briefs.ts';
 import { diversity } from '../src/variety.ts';
+import { withCliDispatch } from '../src/dispatch/run-cli.ts';
 
 const { values: args } = parseArgs({
   options: {
@@ -32,7 +33,8 @@ if (!args.batch) {
   console.error('usage: node scripts/briefs.ts --batch <name> [--n 48] [--seed N] [--domains a,b] [--archetypes a,b] [--contexts a,b|none] [--plan-only]');
   process.exit(2);
 }
-const file = path.join(P.briefs, `${args.batch}.yaml`);
+const batch = args.batch;
+const file = path.join(P.briefs, `${batch}.yaml`);
 if (fs.existsSync(file) && !args.force && !args['plan-only']) {
   console.error(`${path.relative(P.root, file)} exists. Edit it, or pass --force to rewrite it.`);
   process.exit(1);
@@ -54,6 +56,21 @@ const archetypes = pick(args.archetypes, allArchetypes, 'archetypes');
 const contexts = args.contexts === 'none' ? [] : pick(args.contexts, CONTEXTS.map((c) => c.id), 'contexts');
 const seed = args.seed ? Number(args.seed) : Math.floor(Math.random() * 2 ** 31);
 const n = Number(args.n);
+
+await withCliDispatch({
+  kind: 'briefs',
+  batch,
+  options: {
+    n: args.n,
+    seed: args.seed,
+    domains: args.domains,
+    archetypes: args.archetypes,
+    contexts: args.contexts,
+    config: path.relative(P.root, args.config!),
+    planOnly: args['plan-only'],
+    force: args.force,
+  },
+}, async () => {
 const cells = planCells(n, domains, archetypes, cfg.generators.map((g) => g.id), seed, contexts);
 
 const summary = (key: 'domain' | 'archetype' | 'context' | 'generator', k: number) => {
@@ -64,13 +81,13 @@ console.log(`${n} cells (seed ${seed}): ${summary('domain', domains.length)} · 
 if (n > lcm(domains.length, archetypes.length)) console.log(`  note: n > ${lcm(domains.length, archetypes.length)} repeats some domain × function pairs`);
 if (args['plan-only']) {
   for (const [i, c] of cells.entries()) console.log(`${String(i).padStart(3)}  ${c.domain.padEnd(20)} ${c.archetype.padEnd(20)} ${(c.context ?? '').padEnd(20)} ${c.generator}`);
-  process.exit(0);
+  return;
 }
 
 const briefs = await writeBriefs(cells, codebook, cfg.briefWriter, { log: console.log });
 fs.mkdirSync(P.briefs, { recursive: true });
 writeBriefFile(file, {
-  batch: args.batch, createdAt: new Date().toISOString(), codebookVersion: codebook.version, seed,
+  batch, createdAt: new Date().toISOString(), codebookVersion: codebook.version, seed,
   writer: cfg.briefWriter, briefs,
 });
 const echoed = briefs.filter((b) => b.echo?.length);
@@ -79,7 +96,8 @@ if (echoed.length) {
   console.log(`${echoed.length} brief(s) mention codebook pattern names; check whether each describes the data or leaks the UI:`);
   for (const b of echoed) console.log(`  ${b.slug}: ${b.echo!.join(', ')}`);
 }
-console.log(`Next: review the briefs, then node scripts/generate.ts --batch ${args.batch}`);
+console.log(`Next: review the briefs, then node scripts/generate.ts --batch ${batch}`);
+});
 
 function lcm(a: number, b: number): number {
   const g = (x: number, y: number): number => (y ? g(y, x % y) : x);

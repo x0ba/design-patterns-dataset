@@ -8,10 +8,17 @@ import { parseArgs } from 'node:util';
 import { labelSchema, loadBundle } from '../src/pipeline/label.ts';
 import { readJson, readSiteList, siteDir } from '../src/pipeline/sites.ts';
 import { diversity, patternSetVariety } from '../src/variety.ts';
+import { withCliDispatch } from '../src/dispatch/run-cli.ts';
 
 const { values: args, positionals } = parseArgs({ allowPositionals: true, options: { batch: { type: 'string' }, json: { type: 'boolean', default: false } } });
 const file = positionals[0];
 if (!file) { console.error('usage: node scripts/site-variety.ts sites/<batch>.yaml [--batch <name>]'); process.exit(2); }
+
+await withCliDispatch({
+  kind: 'site-variety',
+  batch: args.batch,
+  options: { sites: file, labeledBatch: args.batch, json: args.json },
+}, () => {
 const list = readSiteList(file);
 const domains: string[] = labelSchema().$defs.domain.enum;
 
@@ -64,3 +71,4 @@ if (args.json) {
     for (const [k, v] of Object.entries<any>(d.aesthetics)) console.log(`  ${k.padEnd(20)} evenness ${v.evenness.toFixed(2)}  ${Object.entries(v.counts).map(([x, n]) => `${x} ${n}`).join(', ')}`);
   }
 }
+});

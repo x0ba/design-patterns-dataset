@@ -30,6 +30,7 @@ import { scoreSite } from '../src/irr/site.ts';
 import { AppHost, type AppSpec } from '../src/repos/apps.ts';
 import { readReposConfig } from '../src/repos/frame.ts';
 import { appSpecFor } from '../src/repos/sites.ts';
+import { withCliDispatch } from '../src/dispatch/run-cli.ts';
 
 const { values: args } = parseArgs({
   options: {
@@ -86,78 +87,21 @@ The codebook is frozen per batch (README Rules §5). Either rebuild dist/ from t
 }
 
 // ----------------------------------------------------------------- run
-let sites = list.sites as (SiteSpec & { slug: string })[];
-if (args.only) sites = sites.filter((s) => args.only!.split(',').includes(s.slug));
-for (const s of list.sites) initStatus(s as SiteSpec & { slug: string });
-
-// Repo views (`app:` in the site list) need their app: static builds are served
-// like generated apps; server apps are started (sandboxed) while their views
-// are captured and labeled, and stopped after the last one.
-const repoCfg = list.sites.some((s) => s.app) ? readReposConfig(args['repos-config']) : undefined;
-const appSpecs = new Map<string, AppSpec>();
-const appErrors = new Map<string, string>();
-for (const s of list.sites) {
-  if (!s.app) continue;
-  try { appSpecs.set(s.slug!, appSpecFor(s, repoCfg!)); } catch (e) { appErrors.set(s.slug!, (e as Error).message); }
-}
-
-// Generated apps (`local:` in the site list) and static repo apps are served
-// from disk at their http://<slug>.localhost:<port>/ URLs for capture and for
-// the raters' live page.
-let local: LocalServer | undefined;
-const localSites = list.sites.filter((s) => s.local);
-const staticSites = [...localSites, ...list.sites.filter((s) => appSpecs.get(s.slug!)?.mode === 'static')];
-if (staticSites.length) {
-  const ports = new Set(staticSites.map((s) => new URL(s.url).port));
-  if (ports.size !== 1) throw new Error(`${sitesFile}: local sites must share one port (have ${[...ports].join(', ')})`);
-  try {
-    local = await startLocalServer(Number([...ports][0]));
-  } catch (e) {
-    console.error(`Could not serve generated apps on port ${[...ports][0]}: ${(e as Error).message}. Is another label run using it?`);
-    process.exit(1);
-  }
-  for (const s of localSites) {
-    const host = new URL(s.url).hostname;
-    if (!host.endsWith('.localhost')) throw new Error(`${s.slug}: local site URL must be http://<name>.localhost:<port>/ (got ${s.url})`);
-    const dir = path.resolve(P.root, s.local!);
-    if (!fs.existsSync(path.join(dir, 'index.html'))) console.error(`  warning: ${s.slug}: ${s.local}/index.html is missing`);
-    local.mount(host.slice(0, -'.localhost'.length), dir);
-  }
-  console.log(`Serving ${staticSites.length} local site(s) on port ${local.port}`);
-}
-const apps = new AppHost({ staticServer: local, sandbox: repoCfg?.setup.sandbox ?? true, startupSeconds: repoCfg?.setup.startupSeconds ?? 180, log: console.log });
-
-// One shared browser, relaunched if it dies (crash, SIGINT to the process group, ...)
-// so a single browser death can't fail every remaining site.
-let browser = await launchBrowser();
-let relaunching: Promise<void> | null = null;
-async function ensureBrowser(): Promise<void> {
-  if (browser.isConnected()) return;
-  relaunching ??= (async () => {
-    console.error('  browser disconnected, relaunching');
-    browser = await launchBrowser();
-  })().finally(() => { relaunching = null; });
-  await relaunching;
-}
-let done = 0;
-try {
-  await pool(sites, Number(args.concurrency), async (site) => {
-    try {
-      await runSite(site);
-    } catch (e) {
-      console.error(`✗ ${site.slug}: ${(e as Error).message}`);
-    }
-    console.log(`[${++done}/${sites.length}] ${site.slug} -> ${readStatus(site.slug)?.state}`);
-  });
-} finally {
-  await browser.close().catch(() => {});
-  await apps.closeAll();
-  await local?.close();
-}
-console.log(`\nDone. Next: node scripts/irr.ts --batch ${batch}   ·   console: node console/server.ts`);
-
-// ======================================================================
-
+await withCliDispatch({
+  kind: 'label',
+  batch,
+  options: {
+    sites: args.sites ?? path.relative(P.root, sitesFile),
+    raters: path.relative(P.root, args.raters!),
+    concurrency: args.concurrency,
+    only: args.only,
+    captureOnly: args['capture-only'],
+    recapture: args.recapture,
+    relabel: args.relabel,
+    reposConfig: path.relative(P.root, args['repos-config']!),
+    rater: args.rater,
+  },
+}, async () => {
 /** Capture and label one site, with its repo app running if it has one and there is work to do. */
 async function runSite(site: SiteSpec & { slug: string }): Promise<void> {
   if (!site.app) return labelSite(site);
@@ -240,7 +184,6 @@ function initStatus(site: SiteSpec & { slug: string }) {
   } satisfies SiteStatus);
 }
 
-// Status writes are serialized per process (raters of one site run concurrently).
 function setStatus(site: SiteSpec & { slug: string }, patch: Partial<SiteStatus>) {
   const cur = readStatus(site.slug)!;
   const next: SiteStatus = { ...cur, ...patch, updatedAt: new Date().toISOString() };
@@ -264,3 +207,73 @@ async function pool<T>(items: T[], n: number, fn: (t: T) => Promise<void>): Prom
     }
   }));
 }
+
+let sites = list.sites as (SiteSpec & { slug: string })[];
+if (args.only) sites = sites.filter((s) => args.only!.split(',').includes(s.slug));
+for (const s of list.sites) initStatus(s as SiteSpec & { slug: string });
+
+// Repo views (`app:` in the site list) need their app: static builds are served
+// like generated apps; server apps are started (sandboxed) while their views
+// are captured and labeled, and stopped after the last one.
+const repoCfg = list.sites.some((s) => s.app) ? readReposConfig(args['repos-config']) : undefined;
+const appSpecs = new Map<string, AppSpec>();
+const appErrors = new Map<string, string>();
+for (const s of list.sites) {
+  if (!s.app) continue;
+  try { appSpecs.set(s.slug!, appSpecFor(s, repoCfg!)); } catch (e) { appErrors.set(s.slug!, (e as Error).message); }
+}
+
+// Generated apps (`local:` in the site list) and static repo apps are served
+// from disk at their http://<slug>.localhost:<port>/ URLs for capture and for
+// the raters' live page.
+let local: LocalServer | undefined;
+const localSites = list.sites.filter((s) => s.local);
+const staticSites = [...localSites, ...list.sites.filter((s) => appSpecs.get(s.slug!)?.mode === 'static')];
+if (staticSites.length) {
+  const ports = new Set(staticSites.map((s) => new URL(s.url).port));
+  if (ports.size !== 1) throw new Error(`${sitesFile}: local sites must share one port (have ${[...ports].join(', ')})`);
+  try {
+    local = await startLocalServer(Number([...ports][0]));
+  } catch (e) {
+    throw new Error(`Could not serve generated apps on port ${[...ports][0]}: ${(e as Error).message}. Is another label run using it?`);
+  }
+  for (const s of localSites) {
+    const host = new URL(s.url).hostname;
+    if (!host.endsWith('.localhost')) throw new Error(`${s.slug}: local site URL must be http://<name>.localhost:<port>/ (got ${s.url})`);
+    const dir = path.resolve(P.root, s.local!);
+    if (!fs.existsSync(path.join(dir, 'index.html'))) console.error(`  warning: ${s.slug}: ${s.local}/index.html is missing`);
+    local.mount(host.slice(0, -'.localhost'.length), dir);
+  }
+  console.log(`Serving ${staticSites.length} local site(s) on port ${local.port}`);
+}
+const apps = new AppHost({ staticServer: local, sandbox: repoCfg?.setup.sandbox ?? true, startupSeconds: repoCfg?.setup.startupSeconds ?? 180, log: console.log });
+
+// One shared browser, relaunched if it dies (crash, SIGINT to the process group, ...)
+// so a single browser death can't fail every remaining site.
+let browser = await launchBrowser();
+let relaunching: Promise<void> | null = null;
+async function ensureBrowser(): Promise<void> {
+  if (browser.isConnected()) return;
+  relaunching ??= (async () => {
+    console.error('  browser disconnected, relaunching');
+    browser = await launchBrowser();
+  })().finally(() => { relaunching = null; });
+  await relaunching;
+}
+let done = 0;
+try {
+  await pool(sites, Number(args.concurrency), async (site) => {
+    try {
+      await runSite(site);
+    } catch (e) {
+      console.error(`✗ ${site.slug}: ${(e as Error).message}`);
+    }
+    console.log(`[${++done}/${sites.length}] ${site.slug} -> ${readStatus(site.slug)?.state}`);
+  });
+} finally {
+  await browser.close().catch(() => {});
+  await apps.closeAll();
+  await local?.close();
+}
+console.log(`\nDone. Next: node scripts/irr.ts --batch ${batch}   ·   console: node console/server.ts`);
+});

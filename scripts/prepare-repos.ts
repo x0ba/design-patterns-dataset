@@ -34,6 +34,7 @@ import { rebuildRepo } from '../src/repos/rebuild.ts';
 import { claudeSandboxProblem, findMise, runtimeSandboxAvailable } from '../src/repos/sandbox.ts';
 import { setupRepo, type SetupRecord } from '../src/repos/setup.ts';
 import { repoSites } from '../src/repos/sites.ts';
+import { withCliDispatch } from '../src/dispatch/run-cli.ts';
 
 const { values: args } = parseArgs({
   options: {
@@ -81,6 +82,21 @@ let todo = frame.repos;
 if (args.only) todo = todo.filter((r) => args.only!.split(',').includes(r.slug));
 const doSetup = args.stage !== 'explore';
 const doExplore = args.stage !== 'setup';
+
+await withCliDispatch({
+  kind: 'prepare-repos',
+  batch,
+  options: {
+    concurrency: args.concurrency,
+    only: args.only,
+    stage: args.stage,
+    redoSetup: args['redo-setup'],
+    redoExplore: args['redo-explore'],
+    rebuild: args.rebuild,
+    config: path.relative(P.root, args.config!),
+    port: args.port,
+  },
+}, async () => {
 console.log(`${batch}: ${frame.repos.length} repos, ${todo.length} selected · setup ${cfg.setup.model}${cfg.setup.sandbox ? ' (sandboxed)' : ' (UNSANDBOXED)'} · explorer ${cfg.explorer.model}`);
 console.log(`Checkouts: ${path.dirname(checkoutDir(cfg, batch, 'x'))} · mise: ${mise}`);
 
@@ -169,3 +185,4 @@ console.log(`\nWrote ${path.relative(P.root, sitesFile)}: ${sites.length} views$
 const defaultConfig = path.join(P.root, 'config', 'repos.yaml');
 const configArg = path.resolve(args.config!) === defaultConfig ? '' : ` --repos-config ${path.relative(process.cwd(), path.resolve(args.config!)) || args.config}`;
 console.log(`Next: node scripts/label.ts --batch ${batch}${configArg}`);
+});

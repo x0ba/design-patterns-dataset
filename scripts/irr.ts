@@ -15,12 +15,15 @@ import { batchDir, readJson, writeJson } from '../src/pipeline/sites.ts';
 import { FIELDS } from '../src/irr/fields.ts';
 import { krippendorffAlpha, type Value } from '../src/irr/krippendorff.ts';
 import { loadSiteLabels, scoreSite } from '../src/irr/site.ts';
+import { withCliDispatch } from '../src/dispatch/run-cli.ts';
 
 const { values: args } = parseArgs({ options: { batch: { type: 'string' }, 'min-units': { type: 'string', default: '5' } } });
 if (!args.batch) { console.error('usage: node scripts/irr.ts --batch <name>'); process.exit(2); }
 const batch = args.batch;
 const info = readJson<{ raters: { id: string; model: string }[]; codebookVersion: string }>(path.join(batchDir(batch), 'batch.json'));
 if (!info) { console.error(`no batch ${batch}`); process.exit(1); }
+
+await withCliDispatch({ kind: 'irr', batch, options: { minUnits: args['min-units'] } }, () => {
 const raterIds = info.raters.map((r) => r.id);
 const sitesRoot = path.join(batchDir(batch), 'sites');
 const slugs = fs.existsSync(sitesRoot) ? fs.readdirSync(sitesRoot).filter((s) => fs.statSync(path.join(sitesRoot, s)).isDirectory()) : [];
@@ -68,3 +71,4 @@ if (patterns.length) {
   for (const p of patterns.slice(0, 10)) console.log(`  ${p.id.padEnd(28)} α ${fmt(p.alpha)}  agree ${fmt(p.pairwiseAgreement)}  units ${p.units}`);
 }
 console.log(`\n-> dataset/${batch}/irr.json`);
+});
