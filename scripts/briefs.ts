@@ -33,7 +33,8 @@ if (!args.batch) {
   console.error('usage: node scripts/briefs.ts --batch <name> [--n 48] [--seed N] [--domains a,b] [--archetypes a,b] [--contexts a,b|none] [--plan-only]');
   process.exit(2);
 }
-const file = path.join(P.briefs, `${args.batch}.yaml`);
+const batch = args.batch;
+const file = path.join(P.briefs, `${batch}.yaml`);
 if (fs.existsSync(file) && !args.force && !args['plan-only']) {
   console.error(`${path.relative(P.root, file)} exists. Edit it, or pass --force to rewrite it.`);
   process.exit(1);
@@ -58,7 +59,7 @@ const n = Number(args.n);
 
 await withCliDispatch({
   kind: 'briefs',
-  batch: args.batch,
+  batch,
   options: {
     n: args.n,
     seed: args.seed,
@@ -86,7 +87,7 @@ if (args['plan-only']) {
 const briefs = await writeBriefs(cells, codebook, cfg.briefWriter, { log: console.log });
 fs.mkdirSync(P.briefs, { recursive: true });
 writeBriefFile(file, {
-  batch: args.batch, createdAt: new Date().toISOString(), codebookVersion: codebook.version, seed,
+  batch, createdAt: new Date().toISOString(), codebookVersion: codebook.version, seed,
   writer: cfg.briefWriter, briefs,
 });
 const echoed = briefs.filter((b) => b.echo?.length);
@@ -95,7 +96,7 @@ if (echoed.length) {
   console.log(`${echoed.length} brief(s) mention codebook pattern names; check whether each describes the data or leaks the UI:`);
   for (const b of echoed) console.log(`  ${b.slug}: ${b.echo!.join(', ')}`);
 }
-console.log(`Next: review the briefs, then node scripts/generate.ts --batch ${args.batch}`);
+console.log(`Next: review the briefs, then node scripts/generate.ts --batch ${batch}`);
 });
 
 function lcm(a: number, b: number): number {
