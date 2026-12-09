@@ -11,11 +11,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import { claudeBin } from './claude-bin.ts';
 import { observeStreamEvent, usageGate } from './usage-limit.ts';
 
 const PROBE_MODEL = process.env.USAGE_PROBE_MODEL || 'claude-haiku-5-5';
 
-export async function probeUsage(command = 'claude'): Promise<void> {
+export async function probeUsage(command = claudeBin()): Promise<void> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-probe-'));
   try {
     const env = { ...process.env };

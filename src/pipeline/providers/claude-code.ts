@@ -28,6 +28,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import type { AgentOutcome, AgentRun, ImagePart, Provider, RaterConfig, ToolResult } from '../provider.ts';
+import { claudeBin } from '../claude-bin.ts';
 import { observeStreamEvent, usageGate, usageLimitFromText, UsageLimitError } from '../usage-limit.ts';
 import '../usage-probe.ts'; // registers the usage-cap probe
 
@@ -96,7 +97,7 @@ export const claudeCodeProvider: Provider = {
         ENABLE_TOOL_SEARCH: 'false', // load the rater tools up front, never behind a search
       };
       delete env.ANTHROPIC_API_KEY;
-      const proc = spawn(cfg.command ?? 'claude', args, { cwd: dir, env, stdio: ['pipe', 'pipe', 'pipe'] });
+      const proc = spawn(claudeBin(cfg.command), args, { cwd: dir, env, stdio: ['pipe', 'pipe', 'pipe'] });
       child = proc;
       active.add(proc);
       let stderr = '';

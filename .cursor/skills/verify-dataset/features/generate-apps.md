@@ -19,15 +19,28 @@ Generate apps reads a brief file and has a coding agent build each app. It is no
 Preconditions:
 
 - `verify-dataset doctor` prints `doctor ok`.
-- A brief file for the batch exists.
-- `claude` is on `PATH` and logged in. Generators run Claude Code.
+- `CLAUDE_MOCK=ok` selects the fixture CLI. The real model is not called, and no Anthropic credential is read.
+- One brief copied from `briefs/gen-pilot.yaml` into `briefs/scratch-verify-generate.yaml`. Scratch batches are gitignored, so `generated/gen-pilot` is not rewritten.
 
-- **Missing briefs.** Run `node .cursor/skills/verify-dataset/bin/verify-dataset.mjs cli --evidence .cursor/skills/verify-dataset/evidence/generate-apps -- node scripts/generate.ts --batch scratch-verify-generate`. The process exits `1`. Stderr contains `briefs/scratch-verify-generate.yaml is missing`. No job row is required for that early exit: it happens before dispatch.
-- **Agent.** Do not invent a brief file to get further. Even with a brief file, this machine has no `claude` binary, so a generation session cannot start. Record both facts. This is not a successful generate.
+```sh
+node --input-type=module <<'EOF'
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+const YAML = createRequire(process.cwd() + '/package.json')('yaml');
+const src = YAML.parse(fs.readFileSync('briefs/gen-pilot.yaml', 'utf8'));
+const out = { batch: 'scratch-verify-generate', createdAt: src.createdAt, codebookVersion: src.codebookVersion, seed: src.seed, writer: src.writer, briefs: [src.briefs[0]] };
+fs.writeFileSync('briefs/scratch-verify-generate.yaml', YAML.stringify(out));
+EOF
+CLAUDE_MOCK=ok node .cursor/skills/verify-dataset/bin/verify-dataset.mjs cli --evidence .cursor/skills/verify-dataset/evidence/generate-apps -- node scripts/generate.ts --batch scratch-verify-generate --only type-foundry-glyph-review
+```
+
+The process exits 0. Stdout names the slug. `generated/scratch-verify-generate/type-foundry-glyph-review/generation.json` has `"ok": true` and a `preview.png`. `sites/scratch-verify-generate.yaml` lists that slug. The page text includes `No model was called`.
+
+A missing brief file still exits 1 before dispatch, with stderr `briefs/<batch>.yaml is missing`. That check does not need the fixture.
 
 ## Gotchas
 
 - The missing-brief exit is the real first failure on a batch that was only planned with `--plan-only` (that flag does not write the file).
 - There is no `--plan-only` on generate. Do not point the recipe at Validate codebook and call it generate.
-- Successful output would land in the generated-app and site-list paths in Storage. An R2 migration in flight will change those paths. Update the Storage section of `../SKILL.md`, not this file.
-- This command is not a pass on a machine without `claude`.
+- `CLAUDE_MOCK` unset still spawns `claude` on `PATH`. This recipe is a pass of the harness with the fixture, not a pass of a logged-in model. The real model was not called.
+- Successful output lands in the generated-app and site-list paths in Storage. An R2 migration in flight will change those paths. Update the Storage section of `../SKILL.md`, not this file.
