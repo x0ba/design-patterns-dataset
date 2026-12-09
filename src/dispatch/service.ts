@@ -1,7 +1,7 @@
 import { argvFor, KINDS } from './kinds.ts';
 import { recoverOrphanedJobs, activeByDedupe, insertJob, listJobs, getJob } from './store.ts';
 import { cancelJob, enqueueRun, tailLog } from './runner.ts';
-import { emitJob } from './hub.ts';
+import { emitJob, watchControlState } from './hub.ts';
 import type { CreateJobInput, JobRecord } from './types.ts';
 
 let booted = false;
@@ -9,6 +9,7 @@ let booted = false;
 export async function ensureDispatchReady(): Promise<void> {
   if (booted) return;
   booted = true;
+  watchControlState();
   const n = await recoverOrphanedJobs();
   if (n) {
     for (const j of listJobs().filter((x) => x.status === 'failed' && x.error?.startsWith('Server restarted'))) emitJob(j);

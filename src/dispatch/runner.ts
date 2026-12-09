@@ -22,7 +22,12 @@ export async function enqueueRun(job: JobRecord): Promise<void> {
   const log = fs.createWriteStream(logPath(job.id), { flags: 'a' });
   const child = spawn(started.argv[0], started.argv.slice(1), {
     cwd: P.root,
-    env: { ...process.env, FORCE_COLOR: '0' },
+    env: {
+      ...process.env,
+      FORCE_COLOR: '0',
+      DATASET_DISPATCH_JOB_ID: started.id,
+      DATASET_DISPATCH_LOG: started.logFile,
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
   });
@@ -62,6 +67,8 @@ export async function cancelJob(id: string): Promise<JobRecord | undefined> {
   if (cur.status !== 'queued' && cur.status !== 'running') return cur;
   if (child?.pid) {
     try { process.kill(-child.pid, 'SIGTERM'); } catch { try { child.kill('SIGTERM'); } catch {} }
+  } else if (cur.pid) {
+    try { process.kill(-cur.pid, 'SIGTERM'); } catch { try { process.kill(cur.pid, 'SIGTERM'); } catch {} }
   }
   const finished = await patchJob(id, {
     status: 'cancelled',

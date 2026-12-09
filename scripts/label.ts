@@ -30,6 +30,7 @@ import { scoreSite } from '../src/irr/site.ts';
 import { AppHost, type AppSpec } from '../src/repos/apps.ts';
 import { readReposConfig } from '../src/repos/frame.ts';
 import { appSpecFor } from '../src/repos/sites.ts';
+import { beginCliJob, teeCliLog } from '../src/dispatch/cli.ts';
 
 const { values: args } = parseArgs({
   options: {
@@ -86,6 +87,24 @@ The codebook is frozen per batch (README Rules §5). Either rebuild dist/ from t
 }
 
 // ----------------------------------------------------------------- run
+const cli = await beginCliJob({
+  kind: 'label',
+  batch,
+  options: {
+    sites: args.sites ?? path.relative(P.root, sitesFile),
+    raters: path.relative(P.root, args.raters!),
+    concurrency: args.concurrency,
+    only: args.only,
+    captureOnly: args['capture-only'],
+    recapture: args.recapture,
+    relabel: args.relabel,
+    reposConfig: path.relative(P.root, args['repos-config']!),
+    rater: args.rater,
+  },
+});
+const stopLog = cli ? teeCliLog(cli.logFile) : () => {};
+let cliCode = 0;
+
 let sites = list.sites as (SiteSpec & { slug: string })[];
 if (args.only) sites = sites.filter((s) => args.only!.split(',').includes(s.slug));
 for (const s of list.sites) initStatus(s as SiteSpec & { slug: string });
@@ -145,6 +164,7 @@ try {
     try {
       await runSite(site);
     } catch (e) {
+      cliCode = 1;
       console.error(`✗ ${site.slug}: ${(e as Error).message}`);
     }
     console.log(`[${++done}/${sites.length}] ${site.slug} -> ${readStatus(site.slug)?.state}`);
@@ -155,6 +175,8 @@ try {
   await local?.close();
 }
 console.log(`\nDone. Next: node scripts/irr.ts --batch ${batch}   ·   console: node console/server.ts`);
+stopLog();
+await cli?.release(cliCode);
 
 // ======================================================================
 
