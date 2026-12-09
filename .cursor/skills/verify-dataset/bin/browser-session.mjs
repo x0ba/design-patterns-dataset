@@ -57,7 +57,7 @@ async function run(msg) {
     return { text: page.url() };
   }
   if (msg.cmd === 'click') {
-    await scope.getByRole(msg.role, roleOpts(msg)).click({ timeout });
+    await scope.getByRole(msg.role, roleOpts(msg)).first().click({ timeout });
     return {};
   }
   if (msg.cmd === 'select') {

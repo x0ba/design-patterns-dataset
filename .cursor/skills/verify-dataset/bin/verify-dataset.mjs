@@ -1,16 +1,17 @@
 #!/usr/bin/env node
 // Verification harness for the dataset console. Run from the repo root.
-// Records pids under .cursor/skills/verify-console/run and never deletes evidence/.
+// Records pids under .cursor/skills/verify-dataset/run and never deletes evidence/.
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../../../..');
-const SKILL = path.join(ROOT, '.cursor/skills/verify-console');
+const SKILL = path.join(ROOT, '.cursor/skills/verify-dataset');
 const RUN = path.join(SKILL, 'run');
 const SERVER_JSON = path.join(RUN, 'server.json');
 const BROWSER_JSON = path.join(RUN, 'browser.json');
@@ -100,8 +101,28 @@ async function waitFor(fn, timeoutMs, label) {
 }
 
 function serverInfo() {
-  if (!fs.existsSync(SERVER_JSON)) die('No console launched by this skill. Run: node .cursor/skills/verify-console/bin/verify-console.mjs launch');
+  if (!fs.existsSync(SERVER_JSON)) die('No console launched by this skill. Run: node .cursor/skills/verify-dataset/bin/verify-dataset.mjs launch');
   return readJson(SERVER_JSON);
+}
+
+function consoleReadyLine(host, port) {
+  const shown = host === '0.0.0.0' ? 'localhost' : host;
+  return `Dataset console on http://${shown}:${port} (listening ${host}:${port})`;
+}
+
+function driveUrl(host, port) {
+  const shown = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host;
+  return `http://${shown}:${port}`;
+}
+
+function nonLoopbackV4() {
+  const addrs = [];
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const entry of list ?? []) {
+      if (entry.family === 'IPv4' && !entry.internal) addrs.push(entry.address);
+    }
+  }
+  return addrs;
 }
 
 async function launch() {
@@ -124,9 +145,9 @@ async function launch() {
   });
   child.unref();
   fs.closeSync(fd);
-  const info = { pid: child.pid, host, port, url: `http://${host}:${port}`, log };
+  const info = { pid: child.pid, host, port, url: driveUrl(host, port), log };
   fs.writeFileSync(SERVER_JSON, JSON.stringify(info, null, 2));
-  const readyLine = `Dataset console on http://${host}:${port} (listening ${host}:${port})`;
+  const readyLine = consoleReadyLine(host, port);
   await waitFor(async () => {
     if (!alive(info.pid)) {
       const tail = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').slice(-2000) : '';
@@ -151,7 +172,7 @@ function doctor() {
   if (!alive(info.pid)) problems.push(`pid ${info.pid} is not running`);
   const owners = listeningPids(info.port);
   if (!owners.includes(info.pid)) problems.push(`port ${info.port} owners [${owners.join(', ') || 'none'}] do not include pid ${info.pid}`);
-  const readyLine = `Dataset console on http://${info.host}:${info.port} (listening ${info.host}:${info.port})`;
+  const readyLine = consoleReadyLine(info.host, info.port);
   const log = fs.existsSync(info.log) ? fs.readFileSync(info.log, 'utf8') : '';
   if (!log.includes(readyLine)) problems.push(`server log is missing the ready line: ${readyLine}`);
   return Promise.all([
@@ -161,7 +182,7 @@ function doctor() {
     let kinds = [];
     try { kinds = JSON.parse(catalog.body).kinds?.map((k) => k.kind) ?? []; } catch { /* reported below */ }
     if (catalog.res.status !== 200) problems.push(`GET /api/control/catalog returned ${catalog.res.status}`);
-    for (const kind of ['codebook-validate', 'label', 'site-variety']) {
+    for (const kind of ['codebook-validate', 'codebook-build', 'briefs', 'generate', 'discover-repos', 'prepare-repos', 'label', 'irr', 'site-variety']) {
       if (!kinds.includes(kind)) problems.push(`catalog is missing ${kind}`);
     }
     if (page.res.status !== 200) problems.push(`GET /collections returned ${page.res.status}`);
@@ -204,7 +225,7 @@ async function cleanup() {
 }
 
 function browserInfo() {
-  if (!fs.existsSync(BROWSER_JSON)) die('Browser session is not running. Run: node .cursor/skills/verify-console/bin/verify-console.mjs browser start');
+  if (!fs.existsSync(BROWSER_JSON)) die('Browser session is not running. Run: node .cursor/skills/verify-dataset/bin/verify-dataset.mjs browser start');
   const info = readJson(BROWSER_JSON);
   if (!alive(info.pid)) die(`Browser session pid ${info.pid} is not running. Run browser start again.`);
   return info;
@@ -262,7 +283,7 @@ async function browserCall(payload) {
 
 function cli(argv) {
   const i = argv.indexOf('--');
-  if (i < 0 || i === argv.length - 1) die('usage: verify-console cli [--evidence <dir>] -- <command> [args...]');
+  if (i < 0 || i === argv.length - 1) die('usage: verify-dataset cli [--evidence <dir>] -- <command> [args...]');
   const opt = flags(argv.slice(0, i));
   const cmd = argv.slice(i + 1);
   if (cmd[0] === 'node') cmd[0] = process.execPath;
@@ -287,10 +308,34 @@ function cli(argv) {
   });
 }
 
+async function reach() {
+  const info = serverInfo();
+  if (!alive(info.pid)) die(`pid ${info.pid} is not running`);
+  const addrs = nonLoopbackV4();
+  if (!addrs.length) die('no non-loopback IPv4 address on this machine');
+  const ok = [];
+  const bad = [];
+  for (const addr of addrs) {
+    const target = `http://${addr}:${info.port}/collections`;
+    try {
+      const res = await fetch(target);
+      const body = await res.text();
+      if (res.status === 200 && body.includes('>Collections<') && body.includes('>Start<')) ok.push(target);
+      else bad.push(`${target} status ${res.status}`);
+    } catch (e) {
+      bad.push(`${target} ${(e && e.message) || e}`);
+    }
+  }
+  if (!ok.length) die(`reach failed:\n- ${bad.join('\n- ')}`);
+  for (const target of ok) console.log(`reach ok ${target}`);
+  if (bad.length) console.log(`reach other ${bad.join('; ')}`);
+}
+
 const argv = process.argv.slice(2);
 const cmd = argv[0];
 if (cmd === 'launch') await launch();
 else if (cmd === 'doctor') await doctor();
+else if (cmd === 'reach') await reach();
 else if (cmd === 'cleanup') await cleanup();
 else if (cmd === 'cli') await cli(argv.slice(1));
 else if (cmd === 'browser') {
@@ -302,7 +347,7 @@ else if (cmd === 'browser') {
     await waitDead(info.pid);
     fs.rmSync(BROWSER_JSON, { force: true });
     console.log(`browser stopped pid ${info.pid}`);
-  } else if (!sub) die('usage: verify-console browser <start|stop|goto|click|select|fill|check|uncheck|wait|text|snapshot|screenshot>');
+  } else if (!sub) die('usage: verify-dataset browser <start|stop|goto|click|select|fill|check|uncheck|wait|text|snapshot|screenshot>');
   else {
     const f = flags(argv.slice(2));
     await browserCall({
@@ -322,10 +367,11 @@ else if (cmd === 'browser') {
     });
   }
 } else {
-  die(`usage: verify-console <launch|doctor|cleanup|cli|browser>
+  die(`usage: verify-dataset <launch|doctor|reach|cleanup|cli|browser>
 
   launch
   doctor
+  reach
   browser start|stop
   browser goto --path /collections [--browser a]
   browser click --role button --name Start [--within-role row --within-name codebook-validate]
