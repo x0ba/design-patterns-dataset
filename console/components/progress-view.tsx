@@ -15,7 +15,7 @@ export function ProgressView({ batch }: { batch?: string }) {
     return (
       <div className="empty-state">
         <h1>No Batches Yet</h1>
-        <p>Label a list of sites to start one. Progress shows up here as raters work.</p>
+        <p>Start a labeling run from <Link href="/collections">Collections</Link> or the CLI. Progress shows up here as raters work.</p>
         <pre><code>node scripts/label.ts --batch batch-001</code></pre>
       </div>
     );

@@ -6,7 +6,11 @@ server components that read `dataset/`, `dist/` and `proposals/` through
 `lib/data.ts`. `app/api/events` streams file changes, and `components/live.tsx`
 refreshes the current route when a change touches it.
 
-- Run it: `pnpm console` from the repo root (dev server on http://127.0.0.1:4317).
+- Run it: `pnpm console` from the repo root (dev on http://127.0.0.1:4317), or
+  `HOST=0.0.0.0 PORT=4317 node console/server.ts` for a long-lived server over
+  Tailscale. Collections (`/collections`) starts pipeline jobs through
+  `/api/control/*`; every client gets live job + dataset updates on
+  `/api/events`.
 - Follow the Vercel Web Interface Guidelines (https://vercel.com/design/guidelines):
   keep UI state in the URL, links are links, every control has a name.
 

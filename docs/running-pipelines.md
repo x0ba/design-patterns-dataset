@@ -16,6 +16,27 @@ Use a `scratch-` prefix for experiments; those batches are gitignored.
 Commands below run from the repository root. They assume `node`, `pnpm`,
 `mise`, `git`, `gh` and the `claude` CLI are on `PATH`.
 
+### Console control plane
+
+The console is not read-only anymore: **Collections** drives the same
+`node scripts/…` commands the CLI uses. Job definitions live in
+`src/dispatch/kinds.ts` (`argvFor`); the server runs that argv as a child process
+and records status in `dataset/.control/state.json`. Batch progress still comes
+from files under `dataset/`, watched by `console/lib/live.ts`. Every connected
+browser receives **file** changes (`change` SSE events) and **job** updates
+(`jobs` snapshot on connect, then `job` events) on `/api/events`.
+
+Run one long-lived process (required for job control and multiplayer):
+
+```sh
+HOST=0.0.0.0 PORT=4317 node console/server.ts
+```
+
+`HOST=0.0.0.0` binds all interfaces so Tailscale or LAN clients can reach it.
+Only one server process should control jobs at a time; a second start of the
+same step (for example two people clicking Label on `gen-001`) attaches to the
+existing run instead of starting a duplicate.
+
 ---
 
 ## 1. One-time setup (both pipelines)
@@ -204,9 +225,9 @@ node scripts/site-variety.ts sites/gen-001.yaml --batch gen-001
 # Agent proposals raised while labeling
 node scripts/proposals.ts list gen-001
 
-# Console: progress, agreement, codebook, UI viewer
-node console/server.ts
-# → http://127.0.0.1:4317
+# Console: progress, collections (start/monitor pipeline jobs), agreement, viewer
+HOST=0.0.0.0 PORT=4317 node console/server.ts
+# → http://<host>:4317  (dev: pnpm console)
 ```
 
 ### Generated pipeline: full command sequence
