@@ -17,6 +17,7 @@ import { frameDomains } from '../src/generate/briefs.ts';
 import { domainQuotas, sample, screen, searchCandidates, toEntries } from '../src/repos/discover.ts';
 import { frameFile, framedRepos, readReposConfig, writeFrame } from '../src/repos/frame.ts';
 import { diversity } from '../src/variety.ts';
+import { withCliDispatch } from '../src/dispatch/run-cli.ts';
 
 const { values: args } = parseArgs({
   options: {
@@ -49,10 +50,22 @@ if (args.domains) {
 const n = Number(args.n);
 const seed = args.seed ? Number(args.seed) : Math.floor(Math.random() * 2 ** 31);
 
+await withCliDispatch({
+  kind: 'discover-repos',
+  batch: args.batch,
+  options: {
+    n: args.n,
+    seed: args.seed,
+    domains: args.domains,
+    config: path.relative(P.root, args.config!),
+    searchOnly: args['search-only'],
+    force: args.force,
+  },
+}, async () => {
 console.log(`Searching GitHub for ${domains.length} domains…`);
 const pool = await searchCandidates(cfg, domains, console.log);
 console.log(`${pool.size} candidates with an allowed license.`);
-if (args['search-only']) process.exit(0);
+if (args['search-only']) return;
 
 const quotas = domainQuotas(n, domains, seed);
 const exclude = framedRepos(args.batch);
@@ -73,3 +86,4 @@ console.log(`\nWrote ${path.relative(P.root, file)}: ${repos.length} repos (scre
 for (const r of repos) console.log(`  ${r.domain.padEnd(20)} ${r.repo} (${r.stars}★, ${r.screen.runnable})`);
 if (res.shortfall.size) console.log(`Short of quota: ${[...res.shortfall].map(([k, v]) => `${k} −${v}`).join(', ')}. Add search terms for those domains in config/repos.yaml.`);
 console.log(`Next: review the frame, then node scripts/prepare-repos.ts --batch ${args.batch}`);
+});

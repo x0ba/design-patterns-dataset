@@ -14,6 +14,7 @@ import { P } from '../src/paths.ts';
 import { loadBundle } from '../src/pipeline/label.ts';
 import { CONTEXTS, frameArchetypes, frameDomains, planCells, readGenerationConfig, writeBriefFile, writeBriefs } from '../src/generate/briefs.ts';
 import { diversity } from '../src/variety.ts';
+import { withCliDispatch } from '../src/dispatch/run-cli.ts';
 
 const { values: args } = parseArgs({
   options: {
@@ -54,6 +55,21 @@ const archetypes = pick(args.archetypes, allArchetypes, 'archetypes');
 const contexts = args.contexts === 'none' ? [] : pick(args.contexts, CONTEXTS.map((c) => c.id), 'contexts');
 const seed = args.seed ? Number(args.seed) : Math.floor(Math.random() * 2 ** 31);
 const n = Number(args.n);
+
+await withCliDispatch({
+  kind: 'briefs',
+  batch: args.batch,
+  options: {
+    n: args.n,
+    seed: args.seed,
+    domains: args.domains,
+    archetypes: args.archetypes,
+    contexts: args.contexts,
+    config: path.relative(P.root, args.config!),
+    planOnly: args['plan-only'],
+    force: args.force,
+  },
+}, async () => {
 const cells = planCells(n, domains, archetypes, cfg.generators.map((g) => g.id), seed, contexts);
 
 const summary = (key: 'domain' | 'archetype' | 'context' | 'generator', k: number) => {
@@ -64,7 +80,7 @@ console.log(`${n} cells (seed ${seed}): ${summary('domain', domains.length)} · 
 if (n > lcm(domains.length, archetypes.length)) console.log(`  note: n > ${lcm(domains.length, archetypes.length)} repeats some domain × function pairs`);
 if (args['plan-only']) {
   for (const [i, c] of cells.entries()) console.log(`${String(i).padStart(3)}  ${c.domain.padEnd(20)} ${c.archetype.padEnd(20)} ${(c.context ?? '').padEnd(20)} ${c.generator}`);
-  process.exit(0);
+  return;
 }
 
 const briefs = await writeBriefs(cells, codebook, cfg.briefWriter, { log: console.log });
@@ -80,6 +96,7 @@ if (echoed.length) {
   for (const b of echoed) console.log(`  ${b.slug}: ${b.echo!.join(', ')}`);
 }
 console.log(`Next: review the briefs, then node scripts/generate.ts --batch ${args.batch}`);
+});
 
 function lcm(a: number, b: number): number {
   const g = (x: number, y: number): number => (y ? g(y, x % y) : x);

@@ -13,6 +13,7 @@ import { loadCodebook } from '../src/codebook/io.ts';
 import { validateCodebook } from '../src/codebook/validate.ts';
 import { renderAtlas } from '../src/codebook/render-atlas.ts';
 import { buildBundle } from '../src/codebook/bundle.ts';
+import { withCliDispatch } from '../src/dispatch/run-cli.ts';
 
 const gi = process.argv.indexOf('--generated-at');
 const generatedAt = gi > 0 ? process.argv[gi + 1] : new Date().toISOString();
@@ -24,6 +25,7 @@ if (problems.length) {
   process.exit(1);
 }
 
+await withCliDispatch({ kind: 'codebook-build' }, async () => {
 const cb = loadCodebook();
 fs.mkdirSync(P.dist, { recursive: true });
 
@@ -46,3 +48,4 @@ const doc = buildAtlasDoc(cb, generatedAt);
 fs.writeFileSync(P.distAtlas, renderAtlas({ doc, previews, siteDir: P.site }));
 
 console.log(`codebook ${cb.version}: ${bundle.entries.length} entries -> dist/codebook.json, dist/atlas.html, dist/previews/ (${previews.size} previews)`);
+});
