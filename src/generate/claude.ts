@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import { claudeBin } from '../pipeline/claude-bin.ts';
 import { observeStreamEvent, usageGate, usageLimitFromText, UsageLimitError } from '../pipeline/usage-limit.ts';
 import '../pipeline/usage-probe.ts'; // registers the usage-cap probe
 
@@ -72,7 +73,7 @@ export async function claudeJson<T>(m: ModelChoice, opts: { system?: string; pro
         ...(opts.system ? ['--system-prompt', opts.system] : []),
         ...VANILLA,
       ];
-      const proc = spawn(m.command ?? 'claude', args, { cwd: dir, env: cliEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
+      const proc = spawn(claudeBin(m.command), args, { cwd: dir, env: cliEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
       let out = '';
       let err = '';
       proc.stdout.on('data', (d) => { out += d; });
@@ -151,7 +152,7 @@ export async function runCodingSession(o: CodingSessionOpts): Promise<CodingSess
     ...(o.extraArgs ?? []),
   ];
   const t0 = Date.now();
-  const proc = spawn(o.command ?? 'claude', args, { cwd: o.cwd, env: { ...(o.inheritEnv === false ? {} : cliEnv()), ...o.env }, stdio: ['pipe', 'pipe', 'pipe'] });
+  const proc = spawn(claudeBin(o.command), args, { cwd: o.cwd, env: { ...(o.inheritEnv === false ? {} : cliEnv()), ...o.env }, stdio: ['pipe', 'pipe', 'pipe'] });
   sessions.add(proc);
   let stderr = '';
   proc.stderr.on('data', (d) => { stderr = (stderr + d).slice(-8000); });

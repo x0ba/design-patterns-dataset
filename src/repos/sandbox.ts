@@ -103,7 +103,7 @@ export function baseEnv(extra: string[] = []): Record<string, string> {
  * CLAUDE_CONFIG_DIR), and the checkout's caches. Its Bash tool inherits all of it.
  */
 export function setupEnv(checkout: string): Record<string, string> {
-  return { ...baseEnv(['CLAUDE_CONFIG_DIR', 'NODE_EXTRA_CA_CERTS']), ...checkoutEnv(checkout) };
+  return { ...baseEnv(['CLAUDE_CONFIG_DIR', 'NODE_EXTRA_CA_CERTS', 'CLAUDE_MOCK']), ...checkoutEnv(checkout) };
 }
 
 // ------------------------------------------------------------------- mise
