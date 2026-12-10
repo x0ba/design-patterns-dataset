@@ -92,10 +92,15 @@ export class S3DataStore {
 
   async ensureBucket(): Promise<void> {
     try {
-      await this.#s3.send(new CreateBucketCommand({ Bucket: this.#cfg.bucket }));
+      await withRetry(() => this.#s3.send(new CreateBucketCommand({ Bucket: this.#cfg.bucket })), this.#cfg.bucket);
     } catch (e) {
       const name = (e as { name?: string }).name ?? '';
       if (name === 'BucketAlreadyOwnedByYou' || name === 'BucketAlreadyExists') return;
+      // A key that can read and write an existing bucket may still be denied CreateBucket.
+      if (name === 'AccessDenied' || statusOf(e) === 403) {
+        await this.list('', { delimiter: '/' });
+        return;
+      }
       throw e;
     }
   }
@@ -111,24 +116,28 @@ export class S3DataStore {
   }
 
   async getBytes(key: string): Promise<{ body: Buffer; sha256: string; size: number } | null> {
-    const res = await this.#get(key);
-    if (!res?.Body) return null;
-    const body = Buffer.from(await res.Body.transformToByteArray());
-    const sha256 = crypto.createHash('sha256').update(body).digest('hex');
-    return { body, sha256, size: body.length };
+    return withRetry(async () => {
+      const res = await this.#get(key);
+      if (!res?.Body) return null;
+      const body = Buffer.from(await res.Body.transformToByteArray());
+      const sha256 = crypto.createHash('sha256').update(body).digest('hex');
+      return { body, sha256, size: body.length };
+    }, key);
   }
 
   /** Hash the stored bytes. This is the check that the upload matches the file. */
   async hashObject(key: string): Promise<{ sha256: string; size: number; metaSha: string | undefined } | null> {
-    const res = await this.#get(key);
-    if (!res?.Body) return null;
-    const h = crypto.createHash('sha256');
-    let size = 0;
-    for await (const chunk of res.Body as AsyncIterable<Uint8Array>) {
-      h.update(chunk);
-      size += chunk.byteLength;
-    }
-    return { sha256: h.digest('hex'), size, metaSha: res.Metadata?.sha256 };
+    return withRetry(async () => {
+      const res = await this.#get(key);
+      if (!res?.Body) return null;
+      const h = crypto.createHash('sha256');
+      let size = 0;
+      for await (const chunk of res.Body as AsyncIterable<Uint8Array>) {
+        h.update(chunk);
+        size += chunk.byteLength;
+      }
+      return { sha256: h.digest('hex'), size, metaSha: res.Metadata?.sha256 };
+    }, key);
   }
 
   async list(prefix: string, opts?: { delimiter?: string }): Promise<{ keys: ListedObject[]; prefixes: string[] }> {
@@ -136,12 +145,12 @@ export class S3DataStore {
     const prefixes: string[] = [];
     let token: string | undefined;
     do {
-      const res = await this.#s3.send(new ListObjectsV2Command({
+      const res = await withRetry(() => this.#s3.send(new ListObjectsV2Command({
         Bucket: this.#cfg.bucket,
         Prefix: prefix,
         Delimiter: opts?.delimiter,
         ContinuationToken: token,
-      }));
+      })), prefix);
       for (const o of res.Contents ?? []) {
         if (o.Key) keys.push({ key: o.Key, size: o.Size ?? 0, etag: o.ETag });
       }
@@ -242,7 +251,7 @@ export class S3DataStore {
       return result;
     };
     try {
-      await this.#put(key, size, open(), { IfNoneMatch: '*' }, sha256);
+      await this.#put(key, size, open, { IfNoneMatch: '*' }, sha256);
       return finish('created', this.writerId);
     } catch (e) {
       if (!isPrecondition(e)) throw e;
@@ -251,11 +260,11 @@ export class S3DataStore {
     if (head?.sha256 === sha256) return finish('unchanged', head.writer || this.writerId);
     if (head && head.writer && head.writer !== this.writerId) throw new DataStoreConflict(key, head.writer);
     if (!head) {
-      await this.#put(key, size, open(), { IfNoneMatch: '*' }, sha256);
+      await this.#put(key, size, open, { IfNoneMatch: '*' }, sha256);
       return finish('created', this.writerId);
     }
     try {
-      await this.#put(key, size, open(), { IfMatch: head.etag }, sha256);
+      await this.#put(key, size, open, { IfMatch: head.etag }, sha256);
     } catch (e) {
       if (!isPrecondition(e)) throw e;
       const again = await this.#head(key);
@@ -279,7 +288,7 @@ export class S3DataStore {
       const body = Buffer.from(JSON.stringify(manifest) + '\n');
       const sha256 = crypto.createHash('sha256').update(body).digest('hex');
       try {
-        await this.#put(manifestKey, body.length, body, head ? { IfMatch: head.etag } : { IfNoneMatch: '*' }, sha256);
+        await this.#put(manifestKey, body.length, () => body, head ? { IfMatch: head.etag } : { IfNoneMatch: '*' }, sha256);
         return;
       } catch (e) {
         if (!isPrecondition(e) || i === 7) throw e;
@@ -287,22 +296,25 @@ export class S3DataStore {
     }
   }
 
-  async #put(key: string, size: number, body: Buffer | Readable, cond: { IfMatch?: string; IfNoneMatch?: string }, sha256: string): Promise<void> {
-    const input: PutObjectCommandInput = {
-      Bucket: this.#cfg.bucket,
-      Key: key,
-      Body: body,
-      ContentLength: size,
-      ContentType: contentType(key),
-      Metadata: { sha256, writer: this.writerId },
-      ...cond,
-    };
-    await this.#s3.send(new PutObjectCommand(input));
+  async #put(key: string, size: number, openBody: () => Buffer | Readable, cond: { IfMatch?: string; IfNoneMatch?: string }, sha256: string): Promise<void> {
+    // A streamed body cannot be replayed, and the SDK will not retry it. Open a new body per attempt.
+    await withRetry(async () => {
+      const input: PutObjectCommandInput = {
+        Bucket: this.#cfg.bucket,
+        Key: key,
+        Body: openBody(),
+        ContentLength: size,
+        ContentType: contentType(key),
+        Metadata: { sha256, writer: this.writerId },
+        ...cond,
+      };
+      await this.#s3.send(new PutObjectCommand(input));
+    }, key);
   }
 
   async #head(key: string): Promise<{ etag: string; sha256?: string; writer?: string; size: number } | null> {
     try {
-      const res = await this.#s3.send(new HeadObjectCommand({ Bucket: this.#cfg.bucket, Key: key }));
+      const res = await withRetry(() => this.#s3.send(new HeadObjectCommand({ Bucket: this.#cfg.bucket, Key: key })), key);
       return { etag: res.ETag ?? '', sha256: res.Metadata?.sha256, writer: res.Metadata?.writer, size: res.ContentLength ?? 0 };
     } catch (e) {
       if (isMissing(e)) return null;
@@ -312,7 +324,7 @@ export class S3DataStore {
 
   async #get(key: string) {
     try {
-      return await this.#s3.send(new GetObjectCommand({ Bucket: this.#cfg.bucket, Key: key }));
+      return await withRetry(() => this.#s3.send(new GetObjectCommand({ Bucket: this.#cfg.bucket, Key: key })), key);
     } catch (e) {
       if (isMissing(e)) return null;
       throw e;
@@ -402,4 +414,31 @@ function isPrecondition(e: unknown): boolean {
   const name = (e as { name?: string }).name;
   const status = statusOf(e);
   return status === 412 || status === 409 || name === 'PreconditionFailed' || name === 'ConditionalRequestConflict';
+}
+
+function isRetryable(e: unknown): boolean {
+  if (isPrecondition(e) || isMissing(e)) return false;
+  const status = statusOf(e);
+  if (status === 400 || status === 401 || status === 403 || status === 404 || status === 409 || status === 412) return false;
+  if (status === 429 || (status !== undefined && status >= 500)) return true;
+  const name = (e as { name?: string }).name ?? '';
+  if (/Timeout|ServiceUnavailable|SlowDown|InternalError|Networking|Throttl/i.test(name)) return true;
+  const code = (e as { code?: string }).code ?? '';
+  return code === 'ECONNRESET' || code === 'ETIMEDOUT' || code === 'EAI_AGAIN' || code === 'EPIPE' || code === 'ECONNREFUSED';
+}
+
+async function withRetry<T>(fn: () => Promise<T>, label: string): Promise<T> {
+  let last: unknown;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      return await fn();
+    } catch (e) {
+      last = e;
+      if (!isRetryable(e) || attempt === 5) throw e;
+      const wait = 250 * 2 ** attempt + Math.floor(Math.random() * 200);
+      console.warn(`object store: retry ${attempt + 1} ${statusOf(e) ?? (e as { name?: string }).name ?? 'error'} ${label}`);
+      await new Promise((r) => setTimeout(r, wait));
+    }
+  }
+  throw last;
 }

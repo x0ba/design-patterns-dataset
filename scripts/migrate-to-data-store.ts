@@ -60,8 +60,13 @@ await poolMap(tracked, 16, async (rel) => {
     failures.push(`${rel}: LFS object missing`);
     return;
   }
-  const r = await store.putFile(rel, src, { index: false });
-  uploaded.push({ key: r.key, sha256: r.sha256, size: r.size, writer: r.writer });
+  try {
+    const r = await store.putFile(rel, src, { index: false });
+    uploaded.push({ key: r.key, sha256: r.sha256, size: r.size, writer: r.writer });
+  } catch (e) {
+    failures.push(`${rel}: ${(e as Error).name ?? 'Error'} ${(e as Error).message ?? e}`);
+    return;
+  }
   done++;
   if (done % 1000 === 0) console.log(`uploaded ${done}/${tracked.length}`);
 });

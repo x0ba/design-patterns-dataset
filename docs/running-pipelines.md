@@ -102,18 +102,23 @@ bytes uses `If-None-Match: *`. The same sha256 is a no-op. The same writer may
 replace their own object. A different writer gets an error instead of a silent
 overwrite.
 
-Cloudflare R2:
+Cloudflare R2. The shared bucket is `design-patterns-dataset`, location ENAM.
+The endpoint is `https://ffd49205cd35555cc6d5d898c8203ba8.r2.cloudflarestorage.com`.
+The client uses region `auto` and path-style URLs. Leave `DATA_STORE_FORCE_PATH_STYLE` unset.
 
 ```sh
-export R2_ACCOUNT_ID=...
-export R2_BUCKET=...
+export R2_ACCOUNT_ID=ffd49205cd35555cc6d5d898c8203ba8
+export R2_BUCKET=design-patterns-dataset
 export R2_ACCESS_KEY_ID=...
 export R2_SECRET_ACCESS_KEY=...
 export DATA_STORE_WRITER=your-name
 ```
 
-The endpoint is `https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com`. For MinIO
-or any other S3 API, set the endpoint yourself:
+`R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` come from the environment that runs the job. Do not commit them, and do not paste them into this doc. The bucket already exists. These keys can list, get, and put. `CreateBucket` returns Access Denied, and `ensureBucket()` continues when a list of the bucket succeeds.
+
+Run data that was in git at `13021fee5` is in this bucket. Uploading the same bytes again is a no-op. A different `DATA_STORE_WRITER` cannot replace those bytes.
+
+For MinIO or any other S3 API, set the endpoint yourself:
 
 ```sh
 export DATA_STORE_ENDPOINT=http://127.0.0.1:9000
