@@ -217,10 +217,15 @@ export class S3DataStore {
     if (await localBlocksDownload(abs)) return false;
     const res = await this.#get(key);
     if (!res?.Body) return false;
-    await fs.mkdir(path.dirname(abs), { recursive: true });
-    const tmp = `${abs}.${process.pid}.part`;
-    await pipeline(readable(res.Body), createWriteStream(tmp));
-    await fs.rename(tmp, abs);
+    const tmp = partPath(abs);
+    try {
+      await fs.mkdir(path.dirname(abs), { recursive: true });
+      await pipeline(readable(res.Body), createWriteStream(tmp));
+      await fs.rename(tmp, abs);
+    } catch (e) {
+      await fs.rm(tmp, { force: true });
+      throw e;
+    }
     return true;
   }
 
@@ -230,17 +235,22 @@ export class S3DataStore {
     await fs.mkdir(path.dirname(dest), { recursive: true });
     const h = crypto.createHash('sha256');
     let size = 0;
-    const tmp = `${dest}.${process.pid}.part`;
-    const out = createWriteStream(tmp);
-    for await (const chunk of res.Body as AsyncIterable<Uint8Array>) {
-      const buf = Buffer.from(chunk);
-      h.update(buf);
-      size += buf.length;
-      if (!out.write(buf)) await once(out, 'drain');
+    const tmp = partPath(dest);
+    try {
+      const out = createWriteStream(tmp);
+      for await (const chunk of res.Body as AsyncIterable<Uint8Array>) {
+        const buf = Buffer.from(chunk);
+        h.update(buf);
+        size += buf.length;
+        if (!out.write(buf)) await once(out, 'drain');
+      }
+      out.end();
+      await once(out, 'finish');
+      await fs.rename(tmp, dest);
+    } catch (e) {
+      await fs.rm(tmp, { force: true });
+      throw e;
     }
-    out.end();
-    await once(out, 'finish');
-    await fs.rename(tmp, dest);
     return { sha256: h.digest('hex'), size };
   }
 
@@ -330,6 +340,10 @@ export class S3DataStore {
       throw e;
     }
   }
+}
+
+function partPath(dest: string): string {
+  return `${dest}.${process.pid}.${crypto.randomBytes(8).toString('hex')}.part`;
 }
 
 function readable(body: unknown): Readable {
