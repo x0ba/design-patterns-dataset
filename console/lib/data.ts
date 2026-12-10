@@ -383,18 +383,43 @@ export interface Instance {
   site: InstanceSite;
 }
 
+export interface InstanceSummary {
+  total: number;
+  siteCount: number;
+  byPattern: Record<string, { count: number; siteCount: number }>;
+}
+
+export function summarizeInstances(instances: Instance[]): InstanceSummary {
+  const sites = new Set<string>();
+  const byPattern: InstanceSummary['byPattern'] = {};
+  const seen = new Map<string, Set<string>>();
+  for (const i of instances) {
+    const site = `${i.site.batch}/${i.site.slug}`;
+    sites.add(site);
+    const row = (byPattern[i.pattern] ??= { count: 0, siteCount: 0 });
+    row.count++;
+    let sitesFor = seen.get(i.pattern);
+    if (!sitesFor) { sitesFor = new Set(); seen.set(i.pattern, sitesFor); }
+    if (!sitesFor.has(site)) { sitesFor.add(site); row.siteCount++; }
+  }
+  return { total: instances.length, siteCount: sites.size, byPattern };
+}
+
 /**
  * Every labeled UI element for an entry and, for an archetype, its patterns and
  * components: one instance per on-page element, from consensus labels. Raters'
  * evidence boxes for the same element (IoU ≥ 0.5) merge into one instance.
  */
-export async function codebookInstances(id: string): Promise<Instance[] | null> {
+export async function codebookInstances(id: string, opts?: { evidence?: boolean }): Promise<Instance[] | null> {
+  const keepEvidence = opts?.evidence !== false;
   const store = openStore();
   if (store) {
-    await cachedStoreOp('hydrate:codebook-instances', async () => {
+    await cachedStoreOp(keepEvidence ? 'hydrate:codebook-instances' : 'hydrate:codebook-instances:boxes', async () => {
       await store.hydratePrefix(
         'dataset/',
-        (k) => /\/(consensus\.json|meta\.json)$/.test(k) || /\/labels\/[^/]+\.json$/.test(k),
+        (k) => keepEvidence
+          ? /\/(consensus\.json|meta\.json)$/.test(k) || /\/labels\/[^/]+\.json$/.test(k)
+          : /\/(consensus\.json|meta\.json)$/.test(k),
         hydrateOpts,
       );
       await hydrateGeneratedMetadata(store);
@@ -421,9 +446,11 @@ export async function codebookInstances(id: string): Promise<Instance[] | null> 
       const app = apps.get(slug);
       const brief = readJson<any>(path.join(P.generated, batch, slug, 'generation.json'))?.brief;
       const regions: Record<string, Record<string, string>> = {};
-      for (const r of c.raters ?? []) {
-        const l = readJson<Label>(path.join(sdir, 'labels', `${r}.json`));
-        if (l) regions[r] = Object.fromEntries(l.regions.map((x) => [x.id, x.label ?? x.role ?? '']));
+      if (keepEvidence) {
+        for (const r of c.raters ?? []) {
+          const l = readJson<Label>(path.join(sdir, 'labels', `${r}.json`));
+          if (l) regions[r] = Object.fromEntries(l.regions.map((x) => [x.id, x.label ?? x.role ?? '']));
+        }
       }
       const shot = path.join(sdir, 'capture', 'screenshot.png');
       const lfs = storeEnabled() ? false : lfsPointer(shot);
@@ -441,9 +468,12 @@ export async function codebookInstances(id: string): Promise<Instance[] | null> 
       for (const p of patterns) {
         const groups: { bbox: BBox | null; evidence: Evidence[] }[] = [];
         for (const ev of p.evidence ?? []) {
-          const e = { ...ev, ...(ev.region && ev.rater ? { regionLabel: regions[ev.rater]?.[ev.region] } : {}) };
+          const e = keepEvidence
+            ? { ...ev, ...(ev.region && ev.rater ? { regionLabel: regions[ev.rater]?.[ev.region] } : {}) }
+            : null;
           const g = ev.bbox && groups.find((g) => g.bbox && iou(g.bbox, ev.bbox!) >= 0.5);
-          if (g) g.evidence.push(e); else groups.push({ bbox: ev.bbox ?? null, evidence: [e] });
+          if (g) { if (e) g.evidence.push(e); }
+          else groups.push({ bbox: ev.bbox ?? null, evidence: e ? [e] : [] });
         }
         // Text-only evidence attaches to the first box rather than becoming its own element.
         const boxed = groups.filter((g) => g.bbox);
@@ -454,7 +484,7 @@ export async function codebookInstances(id: string): Promise<Instance[] | null> 
           key: `${batch}/${slug}/${p.id}/${i}`,
           pattern: p.id, status: p.status, confidence: p.confidence, support: p.support, raters: p.raters,
           dims: p.dims ?? {}, ties: p.ties ?? [], rationale: p.rationale,
-          bbox: g.bbox, evidence: g.evidence, site,
+          bbox: g.bbox, evidence: keepEvidence ? g.evidence : [], site,
         }));
       }
     }

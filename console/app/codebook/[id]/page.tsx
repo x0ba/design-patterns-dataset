@@ -2,8 +2,8 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Instances, type DimDef, type Kid } from '@/components/instances';
-import { codebookBundle, codebookInstances, codebookUsage, hydrateProposals } from '@/lib/data';
-import { codebookHref, plural, siteHref } from '@/lib/format';
+import { codebookBundle, codebookInstances, codebookUsage, hydrateProposals, summarizeInstances } from '@/lib/data';
+import { codebookHref, INSTANCE_PAGE_SIZE, plural, siteHref } from '@/lib/format';
 import { listProposals } from '../../../../src/pipeline/proposals.ts';
 
 const entryOf = async (params: PageProps<'/codebook/[id]'>['params']) => {
@@ -25,7 +25,8 @@ export default async function EntryPage({ params }: PageProps<'/codebook/[id]'>)
   const u = usage[e.id];
   await hydrateProposals();
   const props = listProposals().filter((p) => p.proposal.id === e.id);
-  const instances = (await codebookInstances(e.id)) ?? [];
+  const instances = (await codebookInstances(e.id, { evidence: false })) ?? [];
+  const summary = summarizeInstances(instances);
   const children = cb.entries.filter((x) => x.parent === e.id);
   const kids: Kid[] = children.map((c) => ({ id: c.id, name: c.name, level: c.level, definition: c.definition, deprecated: !!c.deprecated, sites: usage[c.id]?.sites ?? 0 }));
   // Dimension definitions for every pattern an instance carries, so the drawer can name values.
@@ -72,7 +73,7 @@ export default async function EntryPage({ params }: PageProps<'/codebook/[id]'>)
         <div className="stat" data-band={openProps ? 'warn' : undefined}><dt>Open proposals</dt><dd><span className="stat-value num">{openProps}</span><span className="stat-sub">{props.length ? `${props.length} filed in all` : 'none filed'}</span></dd></div>
       </dl>
 
-      <Instances entry={{ id: e.id, name: e.name, level: e.level }} kids={kids} instances={instances} defs={defs} />
+      <Instances entry={{ id: e.id, name: e.name, level: e.level }} kids={kids} instances={instances.slice(0, INSTANCE_PAGE_SIZE)} summary={summary} defs={defs} />
 
       {e.anatomy.length ? (
         <section>
