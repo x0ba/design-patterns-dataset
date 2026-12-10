@@ -3,6 +3,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { isBrowseText, openStore, storeEnabled } from '../../src/data-store/index.ts';
 import { P } from '../../src/paths.ts';
 import { readJson, readSiteList, type SiteSpec, type SiteStatus, type SiteState, type RaterState } from '../../src/pipeline/sites.ts';
 import type { BBox, Label } from '../../src/pipeline/label.ts';
@@ -82,24 +83,32 @@ export interface BatchSummary {
   irr: Irr | null;
 }
 
-export function batchNames() {
-  return listDirs(P.dataset);
+export async function batchNames(): Promise<string[]> {
+  const local = listDirs(P.dataset).filter((x) => x !== '.control');
+  const store = openStore();
+  if (!store) return local;
+  const { prefixes } = await store.list('dataset/', { delimiter: '/' });
+  const remote = prefixes.map((p) => p.slice('dataset/'.length).replace(/\/$/, '')).filter((x) => x && x !== '.control');
+  return [...new Set([...local, ...remote])].sort();
 }
 
 export interface BatchRef { name: string; sites: number; createdAt?: string }
 
 /** Every batch with its size, newest first (by batch.json createdAt, then name). */
-export function batchList(): BatchRef[] {
-  return batchNames()
-    .map((name) => ({
-      name,
-      sites: listDirs(path.join(P.dataset, name, 'sites')).length,
-      createdAt: readJson<any>(path.join(P.dataset, name, 'batch.json'))?.createdAt as string | undefined,
-    }))
-    .sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? '') || b.name.localeCompare(a.name));
+export async function batchList(): Promise<BatchRef[]> {
+  const names = await batchNames();
+  const store = openStore();
+  if (store) await Promise.all(names.map((name) => store.hydrateKey(`dataset/${name}/batch.json`)));
+  const refs = await Promise.all(names.map(async (name) => ({
+    name,
+    sites: await siteCount(name),
+    createdAt: readJson<any>(path.join(P.dataset, name, 'batch.json'))?.createdAt as string | undefined,
+  })));
+  return refs.sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? '') || b.name.localeCompare(a.name));
 }
 
-export function batchSummary(batch: string): BatchSummary | null {
+export async function batchSummary(batch: string): Promise<BatchSummary | null> {
+  await hydrateBatch(batch);
   const dir = path.join(P.dataset, batch);
   if (!fs.existsSync(dir)) return null;
   const info = readJson<any>(path.join(dir, 'batch.json'));
@@ -138,11 +147,16 @@ export function batchSummary(batch: string): BatchSummary | null {
 /** Screenshot URL with its mtime, so a recapture busts the browser cache. */
 export function screenshotUrl(batch: string, slug: string) {
   const file = path.join(P.dataset, batch, 'sites', slug, 'capture', 'screenshot.png');
+  const url = `/files/dataset/${encodeURIComponent(batch)}/sites/${encodeURIComponent(slug)}/capture/screenshot.png`;
+  if (storeEnabled()) {
+    const v = fs.existsSync(file) && !lfsPointer(file) ? `?v=${Math.round(fs.statSync(file).mtimeMs)}` : '';
+    return url + v;
+  }
   if (!fs.existsSync(file) || lfsPointer(file)) return null;
-  return `/files/dataset/${encodeURIComponent(batch)}/sites/${encodeURIComponent(slug)}/capture/screenshot.png?v=${Math.round(fs.statSync(file).mtimeMs)}`;
+  return `${url}?v=${Math.round(fs.statSync(file).mtimeMs)}`;
 }
 
-/** A Git LFS pointer checked out in place of the real file (run `git lfs pull`). */
+/** A Git LFS pointer still in the working tree. The file route reads the object store instead. */
 export function lfsPointer(file: string) {
   try {
     if (fs.statSync(file).size > 1024) return false;
@@ -191,9 +205,11 @@ export interface SiteDetail {
   consensus: Consensus | null;
   screenshot: string | null;
   lfs: boolean;
+  transcripts: { name: string; href: string }[];
 }
 
-export function siteDetail(batch: string, slug: string): SiteDetail | null {
+export async function siteDetail(batch: string, slug: string): Promise<SiteDetail | null> {
+  await hydrateBatch(batch, slug);
   const dir = path.join(P.dataset, batch, 'sites', slug);
   if (!fs.existsSync(dir)) return null;
   const info = readJson<any>(path.join(P.dataset, batch, 'batch.json'));
@@ -216,7 +232,8 @@ export function siteDetail(batch: string, slug: string): SiteDetail | null {
     agreement: readJson<Agreement>(path.join(dir, 'agreement.json')) ?? null,
     consensus: readJson<Consensus>(path.join(dir, 'consensus.json')) ?? null,
     screenshot: screenshotUrl(batch, slug),
-    lfs: lfsPointer(path.join(dir, 'capture', 'screenshot.png')),
+    lfs: storeEnabled() ? false : lfsPointer(path.join(dir, 'capture', 'screenshot.png')),
+    transcripts: await listTranscripts(batch, slug),
   };
 }
 
@@ -247,7 +264,9 @@ export function codebookSourceVersion() {
 export interface PatternUsage { sites: number; uncertain: number; values: Record<string, Record<string, number>>; where: { batch: string; slug: string }[] }
 
 /** How often each pattern and value appears, from consensus labels. */
-export function codebookUsage() {
+export async function codebookUsage() {
+  const store = openStore();
+  if (store) await store.hydratePrefix('dataset/', (k) => k.endsWith('/consensus.json'));
   const patterns: Record<string, PatternUsage> = {};
   let sites = 0;
   for (const batch of listDirs(P.dataset)) {
@@ -321,7 +340,12 @@ export interface Instance {
  * components: one instance per on-page element, from consensus labels. Raters'
  * evidence boxes for the same element (IoU ≥ 0.5) merge into one instance.
  */
-export function codebookInstances(id: string): Instance[] | null {
+export async function codebookInstances(id: string): Promise<Instance[] | null> {
+  const store = openStore();
+  if (store) {
+    await store.hydratePrefix('dataset/', (k) => /\/(consensus\.json|meta\.json)$/.test(k) || /\/labels\/[^/]+\.json$/.test(k));
+    await store.hydratePrefix('generated/', (k) => k.endsWith('/generation.json'));
+  }
   const bundle = codebookBundle();
   if (!bundle || !bundle.entries.some((e) => e.id === id)) return null;
   const ids = subtree(bundle.entries, id);
@@ -342,7 +366,8 @@ export function codebookInstances(id: string): Instance[] | null {
         const l = readJson<Label>(path.join(sdir, 'labels', `${r}.json`));
         if (l) regions[r] = Object.fromEntries(l.regions.map((x) => [x.id, x.label ?? x.role ?? '']));
       }
-      const lfs = lfsPointer(path.join(sdir, 'capture', 'screenshot.png'));
+      const shot = path.join(sdir, 'capture', 'screenshot.png');
+      const lfs = storeEnabled() ? false : lfsPointer(shot);
       const site: InstanceSite = {
         batch, slug,
         title: app ? `${app.app.name}: ${app.view.name}` : meta?.title ?? slug,
@@ -379,10 +404,13 @@ export function codebookInstances(id: string): Instance[] | null {
 }
 
 /** A site's screenshot and size, for crops of its evidence. */
-export function siteShot(batch: string, slug: string): InstanceSite {
+export async function siteShot(batch: string, slug: string): Promise<InstanceSite> {
+  const store = openStore();
+  if (store) await store.hydrateKey(`dataset/${batch}/sites/${slug}/capture/meta.json`);
   const sdir = path.join(P.dataset, batch, 'sites', slug);
   const meta = readJson<any>(path.join(sdir, 'capture', 'meta.json'));
-  const lfs = lfsPointer(path.join(sdir, 'capture', 'screenshot.png'));
+  const shot = path.join(sdir, 'capture', 'screenshot.png');
+  const lfs = storeEnabled() ? false : lfsPointer(shot);
   return {
     batch, slug,
     title: meta?.title ?? slug,
@@ -392,4 +420,47 @@ export function siteShot(batch: string, slug: string): InstanceSite {
     width: meta?.screenshot?.width,
     height: meta?.screenshot?.height,
   };
+}
+
+/** Pull proposal YAML so the review pages see another writer's batches. */
+export async function hydrateProposals(): Promise<void> {
+  const store = openStore();
+  if (!store) return;
+  await store.hydratePrefix('proposals/', (k) => k.endsWith('.yaml') || k.endsWith('.yml'));
+}
+
+async function hydrateBatch(batch: string, slug?: string): Promise<void> {
+  const store = openStore();
+  if (!store) return;
+  const prefix = slug ? `dataset/${batch}/sites/${slug}/` : `dataset/${batch}/`;
+  await store.hydratePrefix(prefix, isBrowseText);
+  if (slug) await store.hydrateKey(`dataset/${batch}/batch.json`);
+  await store.hydratePrefix(`repos/${batch}/`, (k) => k.endsWith('/setup.json') || k.endsWith('/explore.json'));
+}
+
+async function siteCount(name: string): Promise<number> {
+  const local = listDirs(path.join(P.dataset, name, 'sites')).length;
+  if (local) return local;
+  const store = openStore();
+  if (!store) return 0;
+  const { prefixes } = await store.list(`dataset/${name}/sites/`, { delimiter: '/' });
+  return prefixes.length;
+}
+
+async function listTranscripts(batch: string, slug: string): Promise<{ name: string; href: string }[]> {
+  const names = new Set<string>();
+  const ldir = path.join(P.dataset, batch, 'sites', slug, 'labels');
+  if (fs.existsSync(ldir)) {
+    for (const f of fs.readdirSync(ldir)) if (f.endsWith('.jsonl')) names.add(f);
+  }
+  const store = openStore();
+  if (store) {
+    for (const o of await store.listAll(`dataset/${batch}/sites/${slug}/labels/`)) {
+      if (o.key.endsWith('.jsonl')) names.add(path.posix.basename(o.key));
+    }
+  }
+  return [...names].sort().map((name) => ({
+    name,
+    href: `/files/dataset/${encodeURIComponent(batch)}/sites/${encodeURIComponent(slug)}/labels/${encodeURIComponent(name)}?download=1`,
+  }));
 }

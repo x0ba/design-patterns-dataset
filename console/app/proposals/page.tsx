@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Crop } from '@/components/crop';
 import { ReviewButtons, StatusFilter } from '@/components/proposal-review';
-import { siteShot } from '@/lib/data';
+import { hydrateProposals, siteShot } from '@/lib/data';
 import { codebookHref, plural, siteHref } from '@/lib/format';
 import { listProposals, type ProposalRecord } from '../../../src/pipeline/proposals.ts';
 
@@ -11,6 +11,7 @@ export const metadata: Metadata = { title: 'Proposals' };
 const STATUSES = ['open', 'accepted', 'rejected', 'all'] as const;
 
 export default async function ProposalsPage({ searchParams }: PageProps<'/proposals'>) {
+  await hydrateProposals();
   const sp = await searchParams;
   const status = STATUSES.includes(sp.status as any) ? (sp.status as (typeof STATUSES)[number]) : 'open';
   const all = listProposals();
@@ -66,8 +67,8 @@ export default async function ProposalsPage({ searchParams }: PageProps<'/propos
   );
 }
 
-function ProposalCard({ r: { batch, proposal: p } }: { r: ProposalRecord }) {
-  const crops = p.evidence.filter((e) => e.bbox).map((e) => ({ e, shot: siteShot(batch, e.site) })).filter((c) => c.shot.screenshot || c.shot.lfs).slice(0, 4);
+async function ProposalCard({ r: { batch, proposal: p } }: { r: ProposalRecord }) {
+  const crops = (await Promise.all(p.evidence.filter((e) => e.bbox).map(async (e) => ({ e, shot: await siteShot(batch, e.site) })))).filter((c) => c.shot.screenshot || c.shot.lfs).slice(0, 4);
   const subs = p.dimensions.flatMap((d) => d.subdimensions);
   return (
     <article className="panel prop" id={`p-${batch}-${p.id}`} data-status={p.status} aria-labelledby={`p-${batch}-${p.id}-h`}>

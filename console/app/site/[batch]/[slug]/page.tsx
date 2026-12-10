@@ -8,7 +8,7 @@ import { band, BAND_LABEL, enc, fmt, plural, repoHref, STATE_LABEL } from '@/lib
 
 async function load(params: PageProps<'/site/[batch]/[slug]'>['params']) {
   const { batch, slug } = await params;
-  return siteDetail(decodeURIComponent(batch), decodeURIComponent(slug));
+  return await siteDetail(decodeURIComponent(batch), decodeURIComponent(slug));
 }
 
 export async function generateMetadata({ params }: PageProps<'/site/[batch]/[slug]'>): Promise<Metadata> {
@@ -56,7 +56,16 @@ export default async function SitePage({ params }: PageProps<'/site/[batch]/[slu
           {url ? <div><dt>URL</dt><dd className="mono"><a href={url} target="_blank" rel="noreferrer">{url}</a></dd></div> : null}
           {d.meta ? <div><dt>Screenshot</dt><dd className="num">{d.meta.screenshot.width} × {d.meta.screenshot.height} px</dd></div> : null}
           {d.meta?.capturedAt ? <div><dt>Captured</dt><dd><time dateTime={d.meta.capturedAt}>{d.meta.capturedAt.slice(0, 16).replace('T', ' ')}</time></dd></div> : null}
+          {d.screenshot ? <div><dt>Download</dt><dd><a href={`${d.screenshot}${d.screenshot.includes('?') ? '&' : '?'}download=1`} download>Screenshot</a></dd></div> : null}
         </dl>
+        {d.transcripts.length ? (
+          <section aria-labelledby="transcripts-h">
+            <h2 id="transcripts-h">Transcripts</h2>
+            <ul className="plain">
+              {d.transcripts.map((t) => <li key={t.name}><a href={t.href} download={t.name}>{t.name}</a></li>)}
+            </ul>
+          </section>
+        ) : null}
         {d.status?.error ? <p className="err small">{d.status.error}</p> : null}
         {d.status?.flags?.length ? <ul className="plain small warn-text">{d.status.flags.map((f) => <li key={f}>{f}</li>)}</ul> : null}
       </header>
