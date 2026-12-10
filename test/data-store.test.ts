@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import test from 'node:test';
 import { DataStoreConflict, isDataKey, mergeManifest, type ManifestObject } from '../src/data-store/model.ts';
-import { S3DataStore } from '../src/data-store/s3.ts';
+import { absForKey, S3DataStore } from '../src/data-store/s3.ts';
 
 test('data keys are repo-relative run output', () => {
   assert.equal(isDataKey('dataset/gen-001/sites/a/capture/screenshot.png'), true);
@@ -94,6 +95,77 @@ test('conditional puts against MinIO', { skip: bin ? false : 'minio binary not i
   const remote = await bob.hashObject(key);
   assert.equal(remote?.sha256, replaced.sha256);
   assert.equal(remote?.metaSha, replaced.sha256);
+});
+
+test('hydrateKey creates a missing parent and concurrent hydrates of one key', async (t) => {
+  const scratchKey = `dataset/scratch-hydrate-${process.pid}`;
+  const scratch = absForKey(scratchKey);
+  await fs.promises.rm(scratch, { recursive: true, force: true });
+  t.after(() => fs.promises.rm(scratch, { recursive: true, force: true }));
+
+  const singleKey = `${scratchKey}/sites/slug/capture/meta.json`;
+  const singleBody = Buffer.from('{"title":"slug"}\n');
+  const sameKey = `${scratchKey}/sites/same/capture/meta.json`;
+  const bodyA = Buffer.alloc(96 * 1024, 0x61);
+  const bodyB = Buffer.alloc(48 * 1024, 0x62);
+  let sameReads = 0;
+  const bodies = new Map<string, Buffer>([[singleKey, singleBody]]);
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const parts = decodeURIComponent(url.pathname).split('/').filter(Boolean);
+    const key = parts.slice(1).join('/');
+    const body = key === sameKey ? (sameReads++ % 2 === 0 ? bodyA : bodyB) : bodies.get(key);
+    if (!body) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    res.writeHead(200, {
+      'content-type': 'application/octet-stream',
+      'content-length': String(body.length),
+    });
+    res.end(body);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const port = (server.address() as net.AddressInfo).port;
+  const store = new S3DataStore({
+    bucket: 'dataset',
+    endpoint: `http://127.0.0.1:${port}`,
+    region: 'us-east-1',
+    forcePathStyle: true,
+    accessKeyId: 'test',
+    secretAccessKey: 'test-secret',
+    writerId: 'hydrate-test',
+  });
+
+  const singleAbs = absForKey(singleKey);
+  assert.equal(fs.existsSync(path.dirname(singleAbs)), false);
+  assert.equal(await store.hydrateKey(singleKey), true);
+  assert.deepEqual(await fs.promises.readFile(singleAbs), singleBody);
+
+  const leftKey = `${scratchKey}/sites/left/capture/a.json`;
+  const rightKey = `${scratchKey}/sites/right/nested/b.json`;
+  const leftBody = Buffer.from('left');
+  const rightBody = Buffer.from('right');
+  bodies.set(leftKey, leftBody);
+  bodies.set(rightKey, rightBody);
+  assert.equal(fs.existsSync(path.dirname(absForKey(leftKey))), false);
+  assert.equal(fs.existsSync(path.dirname(absForKey(rightKey))), false);
+  const pair = await Promise.all([store.hydrateKey(leftKey), store.hydrateKey(rightKey)]);
+  assert.deepEqual(pair, [true, true]);
+  assert.deepEqual(await fs.promises.readFile(absForKey(leftKey)), leftBody);
+  assert.deepEqual(await fs.promises.readFile(absForKey(rightKey)), rightBody);
+
+  const sameAbs = absForKey(sameKey);
+  await fs.promises.rm(path.dirname(sameAbs), { recursive: true, force: true });
+  assert.equal(fs.existsSync(path.dirname(sameAbs)), false);
+  const wrote = await Promise.all(Array.from({ length: 12 }, () => store.hydrateKey(sameKey)));
+  assert.ok(wrote.some(Boolean));
+  const got = await fs.promises.readFile(sameAbs);
+  assert.ok(got.equals(bodyA) || got.equals(bodyB));
+  const names = await fs.promises.readdir(path.dirname(sameAbs));
+  assert.equal(names.some((name) => name.endsWith('.part')), false);
 });
 
 function waitForPort(p: number): Promise<void> {
