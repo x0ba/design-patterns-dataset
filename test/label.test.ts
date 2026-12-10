@@ -62,6 +62,15 @@ test('a polygon region validates and a bare rect is stored as kind rect', () => 
   assert.equal(l.patterns[0].evidence[0].geometry?.kind, 'rect');
 });
 
+test('a malformed polygon point is rejected and the outline is left intact', () => {
+  const l = good();
+  l.regions[0].geometry = { kind: 'polygon', points: [{ x: 0, y: 0 }, { x: 40, y: 0 }, { x: 0, y: 40 }, { x: 'no' as any, y: 4 }] };
+  const before = l.regions[0].geometry.points.length;
+  const e = validateLabel(l, codebook).errors.join('\n');
+  assert.match(e, /schema/);
+  assert.equal(l.regions[0].geometry?.points.length, before);
+});
+
 test('a polygon outside the screenshot is rejected', () => {
   const l = good();
   l.regions[0].geometry = { kind: 'polygon', points: [{ x: 0, y: 0 }, { x: 2000, y: 0 }, { x: 0, y: 40 }] };

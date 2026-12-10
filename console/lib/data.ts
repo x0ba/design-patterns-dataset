@@ -379,6 +379,16 @@ function evidenceBox(ev: Evidence): BBox | undefined {
   return b.width > 0 && b.height > 0 ? b : undefined;
 }
 
+function unionBox(a: BBox, b: BBox): BBox {
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  return {
+    x, y,
+    width: Math.max(a.x + a.width, b.x + b.width) - x,
+    height: Math.max(a.y + a.height, b.y + b.height) - y,
+  };
+}
+
 const iou = (a: BBox, b: BBox) => {
   const w = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
   const h = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
@@ -479,7 +489,11 @@ export async function codebookInstances(id: string): Promise<Instance[] | null> 
           const g = box && groups.find((g) => g.bbox && iou(g.bbox, box) >= 0.5);
           if (g) {
             g.evidence.push(e);
-            if (!g.geometry && ev.geometry?.kind === 'polygon') g.geometry = ev.geometry;
+            if (!g.geometry && ev.geometry?.kind === 'polygon') {
+              g.geometry = ev.geometry;
+              const bounds = geometryBounds(ev.geometry);
+              g.bbox = g.bbox ? unionBox(g.bbox, bounds) : bounds;
+            }
           } else groups.push({ bbox: box ?? null, ...(ev.geometry?.kind === 'polygon' ? { geometry: ev.geometry } : {}), evidence: [e] });
         }
         // Text-only evidence attaches to the first box rather than becoming its own element.

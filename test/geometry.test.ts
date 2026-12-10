@@ -7,6 +7,12 @@ test('a bare rectangle is stored as kind rect', () => {
   assert.equal(parseRegionGeometry({ kind: 'mask' }), undefined);
 });
 
+test('a malformed polygon point is rejected instead of dropped', () => {
+  const raw = { kind: 'polygon', points: [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 0, y: 10 }, { x: 'no', y: 4 }] };
+  assert.equal(parseRegionGeometry(raw), undefined);
+  assert.equal(raw.points.length, 4);
+});
+
 test('polygon clicks and a freehand lasso both store kind polygon', () => {
   const clicks = polygonFromClicks([{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }, { x: 0, y: 0 }]);
   assert.equal(clicks?.kind, 'polygon');

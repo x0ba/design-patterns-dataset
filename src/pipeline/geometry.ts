@@ -33,8 +33,8 @@ export function parseRegionGeometry(value: unknown): RegionGeometry | undefined 
   if (!value || typeof value !== 'object') return undefined;
   const v = value as Record<string, unknown>;
   if (v.kind === 'polygon') {
-    const points = Array.isArray(v.points) ? v.points.filter(isPoint) : [];
-    return { kind: 'polygon', points };
+    if (!Array.isArray(v.points) || v.points.some((p) => !isPoint(p))) return undefined;
+    return { kind: 'polygon', points: v.points.map((p) => ({ x: p.x, y: p.y })) };
   }
   if (v.kind !== undefined && v.kind !== 'rect') return undefined;
   if (!isNum(v.x) || !isNum(v.y) || !isNum(v.width) || !isNum(v.height)) return undefined;
