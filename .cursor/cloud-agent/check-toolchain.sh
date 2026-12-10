@@ -34,9 +34,9 @@ if [ "$node_major" != 26 ]; then
 fi
 
 case "$(pnpm -v)" in
-  12.9.0|12.28.0) ;;
+  12.28.0) ;;
   *)
-    echo "pnpm is $(pnpm -v); repo pins 12.9.0 (package.json) and 12.28.0 (mise.toml)" >&2
+    echo "pnpm is $(pnpm -v); mise.toml and package.json pin 12.28.0" >&2
     exit 1
     ;;
 esac
