@@ -5,6 +5,7 @@
 // and the console have something to show. Labels say model.provider "dry-run";
 // never mix them into a real batch.
 
+import type { PolygonGeometry } from '../geometry.ts';
 import type { AgentOutcome, AgentRun, Provider, RaterConfig } from '../provider.ts';
 
 export const dryRunProvider: Provider = {
@@ -42,7 +43,8 @@ export const dryRunProvider: Provider = {
     }
     const top = header ? header.bbox.y + header.bbox.height : 0;
     const bottom = footer ? footer.bbox.y : H;
-    regions.push({ id: 'content', role: 'main', label: 'Main content', bbox: clip({ x: 0, y: top, width: W, height: Math.max(1, bottom - top) }), patterns: [] });
+    const content = clip({ x: 0, y: top, width: W, height: Math.max(1, bottom - top) });
+    regions.push({ id: 'content', role: 'main', label: 'Main content', geometry: slanted(content), patterns: [] });
     const cards = containers.filter((c) => c.bbox.width < W * 0.5 && c.bbox.height > 80);
     if (cards.length >= 3 || rnd() > 0.5) {
       const c = cards[0] ?? { bbox: { x: 0, y: top, width: Math.min(400, W), height: 200 } };
@@ -51,7 +53,7 @@ export const dryRunProvider: Provider = {
       patterns.push({
         id: 'card', status, confidence: status === 'present' ? 0.75 + rnd() * 0.2 : 0.55,
         ...(status === 'uncertain' ? { rationale: 'dry-run: few card-like containers' } : {}),
-        evidence: cards.slice(0, 3).map((x) => ({ bbox: clip(x.bbox), region: 'content' })).concat(cards.length ? [] : [{ bbox: clip(c.bbox), region: 'content' }]),
+        evidence: cards.slice(0, 3).map((x, i) => (i === 0 ? { geometry: slanted(clip(x.bbox)), region: 'content' } : { bbox: clip(x.bbox), region: 'content' })).concat(cards.length ? [] : [{ geometry: slanted(clip(c.bbox)), region: 'content' }]),
         dims: { style: rnd() > 0.4 ? 'borderless' : 'outlined', shape: 'vertical' },
       });
     }
@@ -88,6 +90,20 @@ export const dryRunProvider: Provider = {
     return { finished: !!s.stop, reason: s.stop ? 'stopped' : 'gave_up', turns: turn, servedBy: [cfg.model], usage: {} };
   },
 };
+
+/** A rectangle with a slanted top edge, so the stored region is not an axis-aligned box. */
+function slanted(b: { x: number; y: number; width: number; height: number }): PolygonGeometry {
+  const dx = Math.min(72, b.width * 0.12, b.height * 0.35);
+  return {
+    kind: 'polygon',
+    points: [
+      { x: b.x, y: b.y + dx },
+      { x: b.x + b.width, y: b.y },
+      { x: b.x + b.width, y: b.y + b.height },
+      { x: b.x, y: b.y + b.height },
+    ],
+  };
+}
 
 function seeded(s: string) {
   let h = 2166136261;

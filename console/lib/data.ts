@@ -6,11 +6,12 @@ import path from 'node:path';
 import { isBrowseText, openStore, poolMap, storeEnabled, type S3DataStore } from '../../src/data-store/index.ts';
 import { P } from '../../src/paths.ts';
 import { readJson, readSiteList, type SiteSpec, type SiteStatus, type SiteState, type RaterState } from '../../src/pipeline/sites.ts';
-import type { BBox, Label } from '../../src/pipeline/label.ts';
+import type { BBox, Label, RegionGeometry } from '../../src/pipeline/label.ts';
+import { geometryBounds, parseRegionGeometry, regionGeometry } from '../../src/pipeline/geometry.ts';
 import type { PatternEntry } from '../../src/codebook/types.ts';
 import { suppressPath } from './live.ts';
 
-export type { BBox, Label, PatternEntry, SiteState, RaterState };
+export type { BBox, Label, PatternEntry, RegionGeometry, SiteState, RaterState };
 
 const HYDRATE_TTL_MS = 60_000;
 
@@ -226,7 +227,9 @@ export interface ConsensusPattern {
   rationale?: string;
   evidence?: Evidence[];
 }
-export interface Evidence { bbox?: BBox; region?: string; quote?: string; note?: string; rater?: string; regionLabel?: string }
+export interface Evidence { bbox?: BBox; geometry?: RegionGeometry; region?: string; quote?: string; note?: string; rater?: string; regionLabel?: string }
+
+export interface ManualRegionView { id: string; role?: string; label?: string; geometry: RegionGeometry; patterns: string[] }
 
 export interface Agreement {
   score: number;
@@ -245,11 +248,32 @@ export interface SiteDetail {
   status: SiteStatus | null;
   meta: any;
   labels: Record<string, Label>;
+  manualRegions: ManualRegionView[];
   agreement: Agreement | null;
   consensus: Consensus | null;
   screenshot: string | null;
   lfs: boolean;
   transcripts: { name: string; href: string }[];
+}
+
+function readManualRegions(file: string): ManualRegionView[] {
+  const doc = readJson<{ regions?: unknown[] }>(file);
+  if (!doc || !Array.isArray(doc.regions)) return [];
+  const out: ManualRegionView[] = [];
+  for (const raw of doc.regions) {
+    if (!raw || typeof raw !== 'object') continue;
+    const r = raw as { id?: unknown; role?: unknown; label?: unknown; geometry?: unknown; patterns?: unknown };
+    const geometry = parseRegionGeometry(r.geometry);
+    if (!geometry || typeof r.id !== 'string') continue;
+    out.push({
+      id: r.id,
+      ...(typeof r.role === 'string' ? { role: r.role } : {}),
+      ...(typeof r.label === 'string' ? { label: r.label } : {}),
+      geometry,
+      patterns: Array.isArray(r.patterns) ? r.patterns.filter((id): id is string => typeof id === 'string') : [],
+    });
+  }
+  return out;
 }
 
 export async function siteDetail(batch: string, slug: string): Promise<SiteDetail | null> {
@@ -273,6 +297,7 @@ export async function siteDetail(batch: string, slug: string): Promise<SiteDetai
     status: readJson<SiteStatus>(path.join(dir, 'status.json')) ?? null,
     meta: readJson(path.join(dir, 'capture', 'meta.json')) ?? null,
     labels,
+    manualRegions: readManualRegions(path.join(dir, 'manual.json')),
     agreement: readJson<Agreement>(path.join(dir, 'agreement.json')) ?? null,
     consensus: readJson<Consensus>(path.join(dir, 'consensus.json')) ?? null,
     screenshot: screenshotUrl(batch, slug),
@@ -347,6 +372,23 @@ function subtree(entries: { id: string; parent?: string }[], id: string): Set<st
   return ids;
 }
 
+function evidenceBox(ev: Evidence): BBox | undefined {
+  const g = regionGeometry(ev);
+  if (!g) return undefined;
+  const b = geometryBounds(g);
+  return b.width > 0 && b.height > 0 ? b : undefined;
+}
+
+function unionBox(a: BBox, b: BBox): BBox {
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  return {
+    x, y,
+    width: Math.max(a.x + a.width, b.x + b.width) - x,
+    height: Math.max(a.y + a.height, b.y + b.height) - y,
+  };
+}
+
 const iou = (a: BBox, b: BBox) => {
   const w = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
   const h = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
@@ -379,6 +421,7 @@ export interface Instance {
   ties: string[];
   rationale?: string;
   bbox: BBox | null;
+  geometry?: RegionGeometry;
   evidence: Evidence[];
   site: InstanceSite;
 }
@@ -439,11 +482,19 @@ export async function codebookInstances(id: string): Promise<Instance[] | null> 
         height: meta?.screenshot?.height,
       };
       for (const p of patterns) {
-        const groups: { bbox: BBox | null; evidence: Evidence[] }[] = [];
+        const groups: { bbox: BBox | null; geometry?: RegionGeometry; evidence: Evidence[] }[] = [];
         for (const ev of p.evidence ?? []) {
           const e = { ...ev, ...(ev.region && ev.rater ? { regionLabel: regions[ev.rater]?.[ev.region] } : {}) };
-          const g = ev.bbox && groups.find((g) => g.bbox && iou(g.bbox, ev.bbox!) >= 0.5);
-          if (g) g.evidence.push(e); else groups.push({ bbox: ev.bbox ?? null, evidence: [e] });
+          const box = evidenceBox(ev);
+          const g = box && groups.find((g) => g.bbox && iou(g.bbox, box) >= 0.5);
+          if (g) {
+            g.evidence.push(e);
+            if (!g.geometry && ev.geometry?.kind === 'polygon') {
+              g.geometry = ev.geometry;
+              const bounds = geometryBounds(ev.geometry);
+              g.bbox = g.bbox ? unionBox(g.bbox, bounds) : bounds;
+            }
+          } else groups.push({ bbox: box ?? null, ...(ev.geometry?.kind === 'polygon' ? { geometry: ev.geometry } : {}), evidence: [e] });
         }
         // Text-only evidence attaches to the first box rather than becoming its own element.
         const boxed = groups.filter((g) => g.bbox);
@@ -454,7 +505,7 @@ export async function codebookInstances(id: string): Promise<Instance[] | null> 
           key: `${batch}/${slug}/${p.id}/${i}`,
           pattern: p.id, status: p.status, confidence: p.confidence, support: p.support, raters: p.raters,
           dims: p.dims ?? {}, ties: p.ties ?? [], rationale: p.rationale,
-          bbox: g.bbox, evidence: g.evidence, site,
+          bbox: g.bbox, ...(g.geometry ? { geometry: g.geometry } : {}), evidence: g.evidence, site,
         }));
       }
     }

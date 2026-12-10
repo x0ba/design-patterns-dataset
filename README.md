@@ -201,9 +201,13 @@ been coded.
   the dimension values observed (e.g. `card · media: image · shape: rounded`),
   and the evidence behind the match.
 
-To support the viewer, each pattern's evidence should include bounding boxes
-(`x`, `y`, `width`, `height` in screenshot pixels) for the regions it was
-matched to.
+To support the viewer, each pattern's evidence locates the match on the
+screenshot. The shape is `geometry`. A rectangle is
+`{ kind: "rect", x, y, width, height }` in screenshot pixels. Polygon clicks
+and a simplified freehand lasso store `{ kind: "polygon", points }`. A bare
+`{ x, y, width, height }` is read as a rect. Older labels that only have
+`bbox` still validate. An element lasso that hits captured elements stores one
+rect per element. A pixel mask would be a later `kind` on this same field.
 
 ### Choosing Websites
 
