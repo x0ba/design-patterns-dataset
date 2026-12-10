@@ -106,6 +106,8 @@ Cloudflare R2. The shared bucket is `design-patterns-dataset`, location ENAM.
 The endpoint is `https://ffd49205cd35555cc6d5d898c8203ba8.r2.cloudflarestorage.com`.
 The client uses region `auto` and path-style URLs. Leave `DATA_STORE_FORCE_PATH_STYLE` unset.
 
+The console (`console/server.ts` and Next), the scripts, and pipeline jobs read a repo-root `.env.local` and `.env` from any working directory. `.env.local` overrides `.env`. A variable already set in the environment overrides both files. A missing file is ignored. Names without values are in `.env.example`. Do not commit a filled-in file.
+
 ```sh
 export R2_ACCOUNT_ID=ffd49205cd35555cc6d5d898c8203ba8
 export R2_BUCKET=design-patterns-dataset

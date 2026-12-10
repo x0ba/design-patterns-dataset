@@ -7,6 +7,7 @@
 // --plan-only prints the domain × function × context × generator cells without calling a model.
 // Review the file (especially `echo`) before running scripts/generate.ts.
 
+import '../src/load-env.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';

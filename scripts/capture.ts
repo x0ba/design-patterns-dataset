@@ -3,6 +3,7 @@
 //
 //   node scripts/capture.ts <url> [outDir]
 
+import '../src/load-env.ts';
 import path from 'node:path';
 import { P } from '../src/paths.ts';
 import { captureSite, launchBrowser } from '../src/pipeline/capture.ts';

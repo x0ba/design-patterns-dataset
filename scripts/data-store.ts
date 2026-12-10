@@ -6,6 +6,7 @@
 //   node scripts/data-store.ts pull <prefix>
 //   node scripts/data-store.ts push <dir> <key-prefix>
 
+import '../src/load-env.ts';
 import fs from 'node:fs';
 import { openStore } from '../src/data-store/index.ts';
 

@@ -7,6 +7,7 @@
 // page template (CSS, scripts, prose panels). Then reloads what it wrote and
 // checks that it rebuilds the original embedded atlas JSON exactly.
 
+import '../src/load-env.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { P } from '../src/paths.ts';
