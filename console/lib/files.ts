@@ -1,7 +1,7 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { writeFileAtomicSync } from '../../src/atomic-fs.ts';
 import { P } from '../../src/paths.ts';
 import { openStore } from '../../src/data-store/index.ts';
 import { lfsPointer } from './data.ts';
@@ -33,16 +33,13 @@ export async function serveFile(req: Request, root: string, segments: string[]) 
     const got = await store.getBytes(rel);
     if (!got) return Response.json({ error: 'not found' }, { status: 404 });
     if (!stat) {
-      const tmp = `${file}.${process.pid}.${crypto.randomBytes(8).toString('hex')}.part`;
       try {
-        suppressPath(rel);
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(tmp, got.body);
-        suppressPath(rel);
-        fs.renameSync(tmp, file);
-      } catch {
-        try { fs.rmSync(tmp, { force: true }); } catch {}
-      }
+        writeFileAtomicSync(file, got.body, {
+          ext: 'part',
+          onBeforeWrite: () => suppressPath(rel),
+          onBeforeRename: () => suppressPath(rel),
+        });
+      } catch {}
     }
     const etag = `"${got.sha256}"`;
     if (req.headers.get('if-none-match') === etag) return new Response(null, { status: 304, headers: { etag } });

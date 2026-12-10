@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { controlRoot, stateFile, logPath } from './paths.ts';
+import { writeFileAtomicSync } from '../atomic-fs.ts';
+import { stateFile, logPath } from './paths.ts';
 import type { JobRecord, JobStatus } from './types.ts';
 
 interface State {
@@ -19,11 +20,8 @@ function readState(): State {
 }
 
 function writeState(state: State) {
-  fs.mkdirSync(controlRoot(), { recursive: true });
-  const tmp = `${stateFile()}.${process.pid}.tmp`;
   state.updatedAt = new Date().toISOString();
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
-  fs.renameSync(tmp, stateFile());
+  writeFileAtomicSync(stateFile(), JSON.stringify(state, null, 2));
 }
 
 /** Serialize state mutations across API handlers in one process. */

@@ -19,6 +19,7 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { writeFileAtomicSync } from '../atomic-fs.ts';
 import type { LocalServer } from '../pipeline/serve.ts';
 import { isAppPath } from '../pipeline/steps.ts';
 import { INNER_SCRIPT, PortBridge } from './netbridge.ts';
@@ -140,13 +141,9 @@ export function materializeMissingAppJson(checkout: string): boolean {
     stubs: [],
     notes: 'Harness wrote this contract because .ui-capture/app.json was missing or not valid JSON. The UI is served from the files already in .ui-capture.',
   };
-  const tmpFile = path.join(dir, `.app.json.${process.pid}.tmp`);
   try {
-    fs.rmSync(tmpFile, { force: true });
-    fs.writeFileSync(tmpFile, JSON.stringify(app, null, 2) + '\n', { mode: 0o644, flag: 'wx' });
-    fs.renameSync(tmpFile, file);
+    writeFileAtomicSync(file, JSON.stringify(app, null, 2) + '\n', { mode: 0o644 });
   } catch {
-    fs.rmSync(tmpFile, { force: true });
     return false;
   }
   return true;

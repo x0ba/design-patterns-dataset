@@ -17,6 +17,7 @@ import {
   S3Client,
   type PutObjectCommandInput,
 } from '@aws-sdk/client-s3';
+import { isTempArtifact, tempPath } from '../atomic-fs.ts';
 import { P } from '../paths.ts';
 import {
   DataStoreConflict,
@@ -183,7 +184,7 @@ export class S3DataStore {
     const indexed: ManifestObject[] = [];
     await poolMap(files, 8, async (file) => {
       const rel = path.relative(dir, file).split(path.sep).join('/');
-      if (!rel || rel.endsWith('.tmp') || rel.split('/').includes('.control')) return;
+      if (!rel || isTempArtifact(rel) || rel.split('/').includes('.control')) return;
       const key = `${keyPrefix.replace(/\/$/, '')}/${rel}`;
       if (!isDataKey(key) || key === manifestKeyFor(key)) return;
       const src = await blobPath(file);
@@ -221,7 +222,7 @@ export class S3DataStore {
     if (await localBlocksDownload(abs)) return false;
     const res = await this.#get(key);
     if (!res?.Body) return false;
-    const tmp = partPath(abs);
+    const tmp = tempPath(abs, { ext: 'part' });
     try {
       opts?.onWrite?.(key);
       await fs.mkdir(path.dirname(abs), { recursive: true });
@@ -241,7 +242,7 @@ export class S3DataStore {
     await fs.mkdir(path.dirname(dest), { recursive: true });
     const h = crypto.createHash('sha256');
     let size = 0;
-    const tmp = partPath(dest);
+    const tmp = tempPath(dest, { ext: 'part' });
     try {
       const out = createWriteStream(tmp);
       for await (const chunk of res.Body as AsyncIterable<Uint8Array>) {
@@ -346,10 +347,6 @@ export class S3DataStore {
       throw e;
     }
   }
-}
-
-function partPath(dest: string): string {
-  return `${dest}.${process.pid}.${crypto.randomBytes(8).toString('hex')}.part`;
 }
 
 function readable(body: unknown): Readable {

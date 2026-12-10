@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
+import { writeFileAtomicSync } from '../atomic-fs.ts';
 import { P } from '../paths.ts';
 import { checkStep, type Step } from './steps.ts';
 
@@ -85,8 +86,5 @@ export function readJson<T>(file: string): T | undefined {
 }
 
 export function writeJson(file: string, data: unknown): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n');
-  fs.renameSync(tmp, file);
+  writeFileAtomicSync(file, JSON.stringify(data, null, 2) + '\n');
 }
