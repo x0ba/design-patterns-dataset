@@ -198,20 +198,24 @@ export class S3DataStore {
     return indexed.length;
   }
 
-  async hydratePrefix(prefix: string, include?: (key: string) => boolean): Promise<number> {
+  async hydratePrefix(
+    prefix: string,
+    include?: (key: string) => boolean,
+    opts?: { onWrite?: (key: string) => void },
+  ): Promise<number> {
     const keys = await this.listAll(prefix);
     const skip = safeManifestKey(prefix);
     let n = 0;
     await poolMap(keys, 8, async (o) => {
       if (o.key === skip) return;
       if (include && !include(o.key)) return;
-      if (await this.hydrateKey(o.key)) n++;
+      if (await this.hydrateKey(o.key, opts)) n++;
     });
     return n;
   }
 
   /** Download one key into the repo cache. Does not replace a Git LFS pointer. */
-  async hydrateKey(key: string): Promise<boolean> {
+  async hydrateKey(key: string, opts?: { onWrite?: (key: string) => void }): Promise<boolean> {
     if (!isDataKey(key)) return false;
     const abs = absForKey(key);
     if (await localBlocksDownload(abs)) return false;
@@ -219,8 +223,10 @@ export class S3DataStore {
     if (!res?.Body) return false;
     const tmp = partPath(abs);
     try {
+      opts?.onWrite?.(key);
       await fs.mkdir(path.dirname(abs), { recursive: true });
       await pipeline(readable(res.Body), createWriteStream(tmp));
+      opts?.onWrite?.(key);
       await fs.rename(tmp, abs);
     } catch (e) {
       await fs.rm(tmp, { force: true });

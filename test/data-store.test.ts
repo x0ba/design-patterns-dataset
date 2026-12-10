@@ -141,8 +141,13 @@ test('hydrateKey creates a missing parent and concurrent hydrates of one key', a
 
   const singleAbs = absForKey(singleKey);
   assert.equal(fs.existsSync(path.dirname(singleAbs)), false);
-  assert.equal(await store.hydrateKey(singleKey), true);
+  const written: string[] = [];
+  assert.equal(await store.hydrateKey(singleKey, { onWrite: (k) => written.push(k) }), true);
   assert.deepEqual(await fs.promises.readFile(singleAbs), singleBody);
+  assert.ok(written.length >= 1 && written.every((k) => k === singleKey));
+  written.length = 0;
+  assert.equal(await store.hydrateKey(singleKey, { onWrite: (k) => written.push(k) }), false);
+  assert.deepEqual(written, []);
 
   const leftKey = `${scratchKey}/sites/left/capture/a.json`;
   const rightKey = `${scratchKey}/sites/right/nested/b.json`;

@@ -46,13 +46,24 @@ screener: { model: claude-sonnet-5-5, effort: medium, chunk: 8 }
 # .ui-capture/out, or .ui-capture/start.sh for apps with their own server).
 setup:
   model: claude-opus-5-5
-  effort: high
+  effort: medium
+  # Escalated effort for repair rounds (and fallback if staticTier fails).
+  repairEffort: high
+  # Repos screened as static try a lighter tier first and escalate to model/effort on failure.
+  staticTier:
+    model: claude-sonnet-5-5
+    effort: medium
+    timeoutMinutes: 35
   tools: [Bash, Read, Write, Edit, Glob, Grep]
   timeoutMinutes: 90
   # A build that does not load when the agent stops goes back to it, up to this many times.
   repairRounds: 2
   # Checkouts with their node_modules: several GB per batch, so outside the repo.
   checkoutRoot: ~/.cache/design-patterns-dataset/repos
+  # Reuse mise tool installs and npm tarballs across checkouts under <checkoutRoot>/_shared-cache.
+  sharedCache: true
+  # Remove node_modules/caches after a verified static build (only .ui-capture/out is served).
+  pruneStatic: true
   basePort: 4400
   startupSeconds: 180
   # Bash runs in Claude Code's sandbox (writes confined to the checkout, no
@@ -79,6 +90,10 @@ setup:
     - release-assets.githubusercontent.com
     - pypi.org
     - files.pythonhosted.org
+    - proxy.golang.org
+    - sum.golang.org
+    - dl.google.com
+    - rubygems.org
     - binaries.prisma.sh
     - cdn.jsdelivr.net
     - unpkg.com
@@ -88,8 +103,8 @@ setup:
 explorer:
   id: explorer
   provider: claude-code
-  model: claude-opus-5-5
-  effort: high
+  model: claude-sonnet-5-5
+  effort: medium
   maxTurns: 120
   maxViews: 5
   maxActions: 80

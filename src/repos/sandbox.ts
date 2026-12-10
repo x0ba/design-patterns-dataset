@@ -102,8 +102,8 @@ export function baseEnv(extra: string[] = []): Record<string, string> {
  * itself needs to find its login (the macOS keychain via HOME/USER, or
  * CLAUDE_CONFIG_DIR), and the checkout's caches. Its Bash tool inherits all of it.
  */
-export function setupEnv(checkout: string): Record<string, string> {
-  return { ...baseEnv(['CLAUDE_CONFIG_DIR', 'NODE_EXTRA_CA_CERTS', 'CLAUDE_MOCK']), ...checkoutEnv(checkout) };
+export function setupEnv(checkout: string, opts?: { registryUrl?: string }): Record<string, string> {
+  return { ...baseEnv(['CLAUDE_CONFIG_DIR', 'NODE_EXTRA_CA_CERTS', 'CLAUDE_MOCK']), ...checkoutEnv(checkout, opts) };
 }
 
 // ------------------------------------------------------------------- mise
@@ -139,20 +139,33 @@ export function miseEnv(checkout: string, mise = findMise()): Record<string, str
     MISE_TRUSTED_CONFIG_PATHS: checkout,
     MISE_YES: '1',
     MISE_HIDE_UPDATE_WARNING: '1',
+    // Sigstore/GitHub attestation hosts are outside the sandbox allowlist; checksum verification still runs.
+    MISE_AQUA_COSIGN: '0',
+    MISE_AQUA_SLSA: '0',
+    MISE_AQUA_MINISIGN: '0',
+    MISE_PARANOID: '0',
+    MISE_FETCH_REMOTE_VERSIONS_CACHE: '1d',
     PATH: [path.join(m, 'data', 'shims'), ...(mise ? [path.dirname(mise)] : []), ...inherited].join(path.delimiter),
   };
 }
 
 /** Env for setup and serving: mise, package-manager caches and tool downloads inside the checkout. */
-export function checkoutEnv(checkout: string): Record<string, string> {
+export function checkoutEnv(checkout: string, opts?: { registryUrl?: string }): Record<string, string> {
   const c = path.join(checkout, '.ui-capture', 'cache');
   return {
     ...miseEnv(checkout),
     npm_config_cache: path.join(c, 'npm'),
     npm_config_store_dir: path.join(c, 'pnpm-store'),
     npm_config_update_notifier: 'false',
+    npm_config_provenance: 'false',
+    // Point userconfig inside the checkout so npm/yarn never fail reading DENY_READ ~/.npmrc.
+    npm_config_userconfig: path.join(c, 'npmrc'),
+    npm_config_maxsockets: '6',
+    npm_config_fetch_retries: '5',
+    ...(opts?.registryUrl ? { npm_config_registry: opts.registryUrl, YARN_NPM_REGISTRY_SERVER: opts.registryUrl } : {}),
     YARN_CACHE_FOLDER: path.join(c, 'yarn'),
     YARN_GLOBAL_FOLDER: path.join(c, 'yarn-global'),
+    YARN_HTTP_TIMEOUT: '120000',
     COREPACK_HOME: path.join(c, 'corepack'),
     BUN_INSTALL_CACHE_DIR: path.join(c, 'bun'),
     DENO_DIR: path.join(c, 'deno'),
@@ -161,7 +174,10 @@ export function checkoutEnv(checkout: string): Record<string, string> {
     XDG_DATA_HOME: path.join(c, 'xdg-data'),
     PUPPETEER_SKIP_DOWNLOAD: '1',
     PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1',
+    PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS: '1',
     CYPRESS_INSTALL_BINARY: '0',
+    ELECTRON_SKIP_BINARY_DOWNLOAD: '1',
+    SHARP_IGNORE_GLOBAL_LIBVIPS: '1',
     NEXT_TELEMETRY_DISABLED: '1',
     NUXT_TELEMETRY_DISABLED: '1',
     ASTRO_TELEMETRY_DISABLED: '1',

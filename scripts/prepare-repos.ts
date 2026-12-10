@@ -28,7 +28,8 @@ import { launchBrowser } from '../src/pipeline/capture.ts';
 import { LOCAL_PORT, startLocalServer } from '../src/pipeline/serve.ts';
 import { readJson } from '../src/pipeline/sites.ts';
 import { usageGate } from '../src/pipeline/usage-limit.ts';
-import { AppHost, readAppJson } from '../src/repos/apps.ts';
+import { AppHost, readAppJson, type AppSpec } from '../src/repos/apps.ts';
+import { sharedCacheRoot, startRegistryCache, type RegistryCache } from '../src/repos/cache.ts';
 import { exploreRepo, type ExploreRecord } from '../src/repos/explore.ts';
 import { checkoutDir, checkoutIn, frameFile, readFrame, readReposConfig, recordDir, type RepoEntry } from '../src/repos/frame.ts';
 import { rebuildRepo } from '../src/repos/rebuild.ts';
@@ -40,7 +41,7 @@ import { withCliDispatch } from '../src/dispatch/run-cli.ts';
 const { values: args } = parseArgs({
   options: {
     batch: { type: 'string' },
-    concurrency: { type: 'string', default: '2' },
+    concurrency: { type: 'string', default: '4' },
     only: { type: 'string' },
     stage: { type: 'string', default: 'all' },
     'redo-setup': { type: 'boolean', default: false },
@@ -84,6 +85,11 @@ if (args.only) todo = todo.filter((r) => args.only!.split(',').includes(r.slug))
 const doSetup = args.stage !== 'explore';
 const doExplore = args.stage !== 'setup';
 
+// Longest-processing-time-first ordering: schedule heavier server / external-stub repos
+// first so long-running setups do not stall the tail of a concurrent batch.
+const RUNNABLE_WEIGHT: Record<string, number> = { 'needs-external': 0, server: 1, unclear: 2, static: 3 };
+const scheduled = [...todo].sort((a, b) => (RUNNABLE_WEIGHT[a.screen.runnable] ?? 2) - (RUNNABLE_WEIGHT[b.screen.runnable] ?? 2));
+
 await withCliDispatch({
   kind: 'prepare-repos',
   batch,
@@ -98,11 +104,15 @@ await withCliDispatch({
     port: args.port,
   },
 }, async () => {
-console.log(`${batch}: ${frame.repos.length} repos, ${todo.length} selected · setup ${cfg.setup.model}${cfg.setup.sandbox ? ' (sandboxed)' : ' (UNSANDBOXED)'} · explorer ${cfg.explorer.model}`);
-console.log(`Checkouts: ${path.dirname(checkoutDir(cfg, batch, 'x'))} · mise: ${mise}`);
+console.log(`${batch}: ${frame.repos.length} repos, ${todo.length} selected · setup ${cfg.setup.model}${cfg.setup.effort ? `/${cfg.setup.effort}` : ''}${cfg.setup.sandbox ? ' (sandboxed)' : ' (UNSANDBOXED)'} · explorer ${cfg.explorer.model}${cfg.explorer.effort ? `/${cfg.explorer.effort}` : ''}`);
+console.log(`Checkouts: ${path.dirname(checkoutDir(cfg, batch, 'x'))} · mise: ${mise}${cfg.setup.sharedCache !== false ? ` · shared cache: ${sharedCacheRoot(cfg)}` : ''}`);
 
 const server = await startLocalServer(0); // setup verification and exploration; labeling serves on the fixed port
 const apps = new AppHost({ staticServer: server, sandbox: cfg.setup.sandbox, startupSeconds: cfg.setup.startupSeconds, log: console.log });
+let registryCache: RegistryCache | undefined;
+if (cfg.setup.sharedCache !== false && (doSetup || args.rebuild)) {
+  registryCache = await startRegistryCache(sharedCacheRoot(cfg)).catch(() => undefined);
+}
 let browser = await launchBrowser();
 let relaunching: Promise<void> | null = null;
 const getBrowser = async () => {
@@ -115,7 +125,7 @@ const getBrowser = async () => {
 
 let done = 0;
 try {
-  const queue = [...todo];
+  const queue = [...scheduled];
   await Promise.all(Array.from({ length: Math.max(1, Number(args.concurrency)) }, async () => {
     for (let r = queue.shift(); r; r = queue.shift()) {
       await usageGate.wait();
@@ -130,6 +140,13 @@ try {
     }
   }));
 } finally {
+  if (registryCache) {
+    const st = registryCache.stats();
+    if (st.hits || st.misses || st.metadataHits) {
+      console.log(`Registry cache: ${st.hits} tarball hits, ${st.misses} misses, ${st.metadataHits} metadata hits.`);
+    }
+    await registryCache.close().catch(() => {});
+  }
   await apps.closeAll();
   await browser.close().catch(() => {});
   await server.close();
@@ -138,41 +155,59 @@ try {
 async function prepare(r: RepoEntry): Promise<string> {
   const parts: string[] = [];
   let setup = readJson<SetupRecord>(setupFile(r.slug));
-  if (args.rebuild && setup?.ok && setup.mode === 'server' && !args['redo-setup']) {
-    const co = setup.checkoutRoot ? checkoutIn(setup.checkoutRoot, batch, r.slug) : checkoutDir(cfg, batch, r.slug);
-    const prev = readJson<{ ok: boolean }>(path.join(recordDir(batch, r.slug), 'rebuild.json'));
-    const present = fs.existsSync(path.join(co, '.ui-capture', 'start.sh')) && fs.existsSync(path.join(co, '.git'));
-    if (!present || (prev && !prev.ok)) {
-      console.log(`→ rebuild ${r.slug} (${r.repo} @ ${r.commit.slice(0, 8)} · ${r.domain})`);
-      const rb = await rebuildRepo({ batch, repo: r, cfg, browser: getBrowser, server, log: console.log });
-      const broken = rb.brokenViews?.length ? ` · ${rb.brokenViews.length} view(s) no longer load: ${rb.brokenViews.map((v) => v.view).join(', ')}` : '';
-      return `rebuild ${rb.ok ? '✓' : '✗'}${rb.session ? ` $${rb.session.costUsd.toFixed(2)}` : ''}${rb.appChanged ? ' · app.json changed' : ''}${broken}${rb.error ? ` · ${rb.error.slice(0, 200)}` : ''}`;
-    }
-  }
-  if (doSetup && (args['redo-setup'] || !setup?.ok)) {
-    console.log(`→ setup ${r.slug} (${r.repo} @ ${r.commit.slice(0, 8)} · ${r.domain})`);
-    setup = await setupRepo({ batch, repo: r, cfg, browser: getBrowser, server, log: console.log });
-    parts.push(`setup ${setup.ok ? '✓' : '✗'} ${setup.mode ?? ''}${setup.session ? ` $${setup.session.costUsd.toFixed(2)}` : ''}${setup.error ? ` · ${setup.error.slice(0, 200)}` : ''}`);
-    fs.rmSync(exploreFile(r.slug), { force: true }); // a new setup invalidates earlier views
-  }
-  if (!doExplore) return parts.join(' · ') || 'setup already done';
-  if (!setup?.ok) return [...parts, 'not set up; skipping explore'].join(' · ');
-  const prev = readJson<ExploreRecord>(exploreFile(r.slug));
-  if (prev?.ok && !args['redo-explore']) return [...parts, `explore already done (${prev.views.length} views)`].join(' · ');
-
-  const checkout = setup.checkoutRoot ? checkoutIn(setup.checkoutRoot, batch, r.slug) : checkoutDir(cfg, batch, r.slug);
-  const { app, problems } = readAppJson(checkout);
-  if (!app || problems.length) return [...parts, `checkout is missing or changed (${problems[0] ?? 'no app.json'}); rerun with --redo-setup`].join(' · ');
-  const spec = { slug: r.slug, mode: app.mode, port: r.port, checkout };
-  console.log(`→ explore ${r.slug} (${app.mode})`);
-  const base = await apps.acquire(spec);
+  let heldServer: { spec: AppSpec; base: string } | undefined;
+  const releaseHeld = async () => {
+    if (!heldServer) return;
+    const h = heldServer;
+    heldServer = undefined;
+    await apps.release(h.spec);
+  };
   try {
-    const ex = await exploreRepo({ batch, repo: r, app, base, outDir: recordDir(batch, r.slug), explorer: cfg.explorer, browser: await getBrowser() });
-    parts.push(`explore ${ex.ok ? '✓' : '✗'} ${ex.views.map((v) => v.slug).join(', ')}${ex.error ? ` · ${ex.error.slice(0, 200)}` : ''}`);
+    if (args.rebuild && setup?.ok && setup.mode === 'server' && !args['redo-setup']) {
+      const co = setup.checkoutRoot ? checkoutIn(setup.checkoutRoot, batch, r.slug) : checkoutDir(cfg, batch, r.slug);
+      const prev = readJson<{ ok: boolean }>(path.join(recordDir(batch, r.slug), 'rebuild.json'));
+      const present = fs.existsSync(path.join(co, '.ui-capture', 'start.sh')) && fs.existsSync(path.join(co, '.git'));
+      if (!present || (prev && !prev.ok)) {
+        console.log(`→ rebuild ${r.slug} (${r.repo} @ ${r.commit.slice(0, 8)} · ${r.domain})`);
+        const rb = await rebuildRepo({ batch, repo: r, cfg, browser: getBrowser, server, registryUrl: registryCache?.url, log: console.log });
+        const broken = rb.brokenViews?.length ? ` · ${rb.brokenViews.length} view(s) no longer load: ${rb.brokenViews.map((v) => v.view).join(', ')}` : '';
+        return `rebuild ${rb.ok ? '✓' : '✗'}${rb.scripted ? ' (scripted)' : ''}${rb.session ? ` $${rb.session.costUsd.toFixed(2)}` : ''}${rb.appChanged ? ' · app.json changed' : ''}${broken}${rb.error ? ` · ${rb.error.slice(0, 200)}` : ''}`;
+      }
+    }
+    if (doSetup && (args['redo-setup'] || !setup?.ok)) {
+      console.log(`→ setup ${r.slug} (${r.repo} @ ${r.commit.slice(0, 8)} · ${r.domain})`);
+      setup = await setupRepo({
+        batch, repo: r, cfg, browser: getBrowser, server, apps, keepServer: doExplore,
+        onServerHeld: (spec, base) => { heldServer = { spec, base }; },
+        registryUrl: registryCache?.url,
+        log: console.log,
+      });
+      parts.push(`setup ${setup.ok ? '✓' : '✗'} ${setup.mode ?? ''}${setup.session ? ` $${setup.session.costUsd.toFixed(2)}` : ''}${setup.error ? ` · ${setup.error.slice(0, 200)}` : ''}`);
+      fs.rmSync(exploreFile(r.slug), { force: true }); // a new setup invalidates earlier views
+    }
+    if (!doExplore) return parts.join(' · ') || 'setup already done';
+    if (!setup?.ok) return [...parts, 'not set up; skipping explore'].join(' · ');
+    const prev = readJson<ExploreRecord>(exploreFile(r.slug));
+    if (prev?.ok && !args['redo-explore']) return [...parts, `explore already done (${prev.views.length} views)`].join(' · ');
+
+    const checkout = setup.checkoutRoot ? checkoutIn(setup.checkoutRoot, batch, r.slug) : checkoutDir(cfg, batch, r.slug);
+    const { app, problems } = readAppJson(checkout);
+    if (!app || problems.length) return [...parts, `checkout is missing or changed (${problems[0] ?? 'no app.json'}); rerun with --redo-setup`].join(' · ');
+    const spec: AppSpec = { slug: r.slug, mode: app.mode, port: r.port, checkout };
+    console.log(`→ explore ${r.slug} (${app.mode}${heldServer ? ', reusing running server' : ''})`);
+    const base = heldServer ? heldServer.base : await apps.acquire(spec);
+    const ownServer = !heldServer;
+    try {
+      const ex = await exploreRepo({ batch, repo: r, app, base, outDir: recordDir(batch, r.slug), explorer: cfg.explorer, browser: await getBrowser() });
+      parts.push(`explore ${ex.ok ? '✓' : '✗'} ${ex.views.map((v) => v.slug).join(', ')}${ex.error ? ` · ${ex.error.slice(0, 200)}` : ''}`);
+    } finally {
+      if (ownServer) await apps.release(spec);
+      else await releaseHeld();
+    }
+    return parts.join(' · ');
   } finally {
-    await apps.release(spec);
+    await releaseHeld();
   }
-  return parts.join(' · ');
 }
 
 // ------------------------------------------------- site list for labeling

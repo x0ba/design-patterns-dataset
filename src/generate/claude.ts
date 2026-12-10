@@ -25,9 +25,9 @@ import '../pipeline/usage-probe.ts'; // registers the usage-cap probe
 
 export interface ModelChoice { model: string; effort?: string; command?: string }
 
-const VANILLA = ['--setting-sources', 'project,local', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence'];
+const VANILLA = ['--setting-sources', 'project,local', '--strict-mcp-config', '--disable-slash-commands'];
 /** For sessions inside third-party code: load no settings files at all, so a repo's own .claude/settings.json (hooks!) never applies. */
-const NO_SETTINGS_FILES = ['--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence'];
+const NO_SETTINGS_FILES = ['--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands'];
 
 function cliEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env };
@@ -72,6 +72,7 @@ export async function claudeJson<T>(m: ModelChoice, opts: { system?: string; pro
         '--tools', '',
         ...(opts.system ? ['--system-prompt', opts.system] : []),
         ...VANILLA,
+        '--no-session-persistence',
       ];
       const proc = spawn(claudeBin(m.command), args, { cwd: dir, env: cliEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
       let out = '';
@@ -116,6 +117,12 @@ export interface CodingSessionOpts extends ModelChoice {
   env?: Record<string, string>;
   /** false: the session gets only `env`, nothing from this process's environment (for third-party code). Default true. */
   inheritEnv?: boolean;
+  /** Keep session state on disk so a usage-limit interruption can resume via `--resume`. Default false. */
+  persistSession?: boolean;
+  /** Resume a previously interrupted session ID instead of starting fresh. */
+  resumeSessionId?: string;
+  /** Called as soon as the CLI reports its session_id (useful to resume after UsageLimitError). */
+  onSessionId?: (sessionId: string) => void;
 }
 
 export interface CodingSessionOutcome {
@@ -127,6 +134,24 @@ export interface CodingSessionOutcome {
   models: string[];
   usage: Record<string, number>;
   timedOut: boolean;
+  sessionId?: string;
+}
+
+/** Merge two CodingSessionOutcome values (e.g. before and after a usage-limit resume). */
+export function mergeSessionOutcomes(a: CodingSessionOutcome | undefined, b: CodingSessionOutcome): CodingSessionOutcome {
+  if (!a) return b;
+  const usage: Record<string, number> = { ...a.usage };
+  for (const [k, v] of Object.entries(b.usage)) usage[k] = (usage[k] ?? 0) + v;
+  return {
+    rounds: a.rounds + b.rounds,
+    numTurns: a.numTurns + b.numTurns,
+    costUsd: a.costUsd + b.costUsd,
+    durationMs: a.durationMs + b.durationMs,
+    models: [...new Set([...a.models, ...b.models])],
+    usage,
+    timedOut: b.timedOut,
+    ...(b.sessionId ?? a.sessionId ? { sessionId: b.sessionId ?? a.sessionId } : {}),
+  };
 }
 
 const sessions = new Set<ChildProcess>();
@@ -139,6 +164,7 @@ export function stopAllSessions(): void {
 export async function runCodingSession(o: CodingSessionOpts): Promise<CodingSessionOutcome> {
   const paused = usageGate.pending();
   if (paused) throw paused;
+  const persist = !!(o.persistSession || o.resumeSessionId);
   const args = [
     '-p',
     '--input-format', 'stream-json',
@@ -149,6 +175,8 @@ export async function runCodingSession(o: CodingSessionOpts): Promise<CodingSess
     '--allowedTools', o.tools.join(','),
     '--permission-mode', 'dontAsk',
     ...(o.untrustedCwd ? NO_SETTINGS_FILES : VANILLA),
+    ...(persist ? [] : ['--no-session-persistence']),
+    ...(o.resumeSessionId ? ['--resume', o.resumeSessionId] : []),
     ...(o.extraArgs ?? []),
   ];
   const t0 = Date.now();
@@ -161,12 +189,20 @@ export async function runCodingSession(o: CodingSessionOpts): Promise<CodingSess
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; proc.kill('SIGTERM'); }, o.timeoutMs);
 
+  let seenSessionId: string | undefined = o.resumeSessionId;
+  const noteSessionId = (id: unknown) => {
+    if (typeof id === 'string' && id && id !== seenSessionId) {
+      seenSessionId = id;
+      outcome.sessionId = id;
+      o.onSessionId?.(id);
+    }
+  };
   const send = (text: string) => {
     o.log({ type: 'user', text });
-    proc.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] }, parent_tool_use_id: null, session_id: '' }) + '\n');
+    proc.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] }, parent_tool_use_id: null, session_id: seenSessionId ?? '' }) + '\n');
   };
 
-  const outcome: CodingSessionOutcome = { rounds: 0, numTurns: 0, costUsd: 0, durationMs: 0, models: [], usage: {}, timedOut: false };
+  const outcome: CodingSessionOutcome = { rounds: 0, numTurns: 0, costUsd: 0, durationMs: 0, models: [], usage: {}, timedOut: false, ...(seenSessionId ? { sessionId: seenSessionId } : {}) };
   const models = new Set<string>();
   let done = false;
   try {
@@ -175,6 +211,7 @@ export async function runCodingSession(o: CodingSessionOpts): Promise<CodingSess
       let ev: any;
       try { ev = JSON.parse(line); } catch { continue; }
       observeStreamEvent(ev);
+      noteSessionId(ev.session_id);
       if (ev.type === 'assistant' && ev.parent_tool_use_id == null) {
         const m = ev.message;
         if (m.model && m.model !== '<synthetic>') models.add(m.model);

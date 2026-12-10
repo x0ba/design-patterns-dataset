@@ -3,13 +3,51 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { isBrowseText, openStore, storeEnabled } from '../../src/data-store/index.ts';
+import { isBrowseText, openStore, poolMap, storeEnabled, type S3DataStore } from '../../src/data-store/index.ts';
 import { P } from '../../src/paths.ts';
 import { readJson, readSiteList, type SiteSpec, type SiteStatus, type SiteState, type RaterState } from '../../src/pipeline/sites.ts';
 import type { BBox, Label } from '../../src/pipeline/label.ts';
 import type { PatternEntry } from '../../src/codebook/types.ts';
+import { suppressPath } from './live.ts';
 
 export type { BBox, Label, PatternEntry, SiteState, RaterState };
+
+const HYDRATE_TTL_MS = 60_000;
+
+interface CacheEntry {
+  at: number;
+  value?: unknown;
+  promise?: Promise<unknown>;
+}
+
+declare global {
+  var __consoleHydrateCache: Map<string, CacheEntry> | undefined;
+}
+
+const hydrateCache = () => (globalThis.__consoleHydrateCache ??= new Map());
+
+/** Deduplicates in-flight object-store lookups and reuses recent results across renders. */
+async function cachedStoreOp<T>(key: string, fn: () => Promise<T>, ttlMs = HYDRATE_TTL_MS): Promise<T> {
+  const cache = hydrateCache();
+  const cur = cache.get(key);
+  if (cur?.promise) return cur.promise as Promise<T>;
+  if (cur && Date.now() - cur.at < ttlMs) return cur.value as T;
+  const promise = fn().then(
+    (value) => {
+      cache.set(key, { at: Date.now(), value });
+      return value;
+    },
+    (err) => {
+      if (cur && !cur.promise) cache.set(key, cur);
+      else cache.delete(key);
+      throw err;
+    },
+  );
+  cache.set(key, { at: cur?.at ?? 0, value: cur?.value, promise });
+  return promise;
+}
+
+const hydrateOpts = { onWrite: suppressPath };
 
 export const listDirs = (d: string) =>
   fs.existsSync(d)
@@ -87,8 +125,10 @@ export async function batchNames(): Promise<string[]> {
   const local = listDirs(P.dataset).filter((x) => x !== '.control');
   const store = openStore();
   if (!store) return local;
-  const { prefixes } = await store.list('dataset/', { delimiter: '/' });
-  const remote = prefixes.map((p) => p.slice('dataset/'.length).replace(/\/$/, '')).filter((x) => x && x !== '.control');
+  const remote = await cachedStoreOp('remote:batches', async () => {
+    const { prefixes } = await store.list('dataset/', { delimiter: '/' });
+    return prefixes.map((p) => p.slice('dataset/'.length).replace(/\/$/, '')).filter((x) => x && x !== '.control');
+  });
   return [...new Set([...local, ...remote])].sort();
 }
 
@@ -98,7 +138,11 @@ export interface BatchRef { name: string; sites: number; createdAt?: string }
 export async function batchList(): Promise<BatchRef[]> {
   const names = await batchNames();
   const store = openStore();
-  if (store) await Promise.all(names.map((name) => store.hydrateKey(`dataset/${name}/batch.json`)));
+  if (store) {
+    await Promise.all(names.map((name) =>
+      cachedStoreOp(`hydrate:batch-json:${name}`, () => store.hydrateKey(`dataset/${name}/batch.json`, hydrateOpts)),
+    ));
+  }
   const refs = await Promise.all(names.map(async (name) => ({
     name,
     sites: await siteCount(name),
@@ -266,7 +310,11 @@ export interface PatternUsage { sites: number; uncertain: number; values: Record
 /** How often each pattern and value appears, from consensus labels. */
 export async function codebookUsage() {
   const store = openStore();
-  if (store) await store.hydratePrefix('dataset/', (k) => k.endsWith('/consensus.json'));
+  if (store) {
+    await cachedStoreOp('hydrate:codebook-usage', () =>
+      store.hydratePrefix('dataset/', (k) => k.endsWith('/consensus.json'), hydrateOpts),
+    );
+  }
   const patterns: Record<string, PatternUsage> = {};
   let sites = 0;
   for (const batch of listDirs(P.dataset)) {
@@ -343,8 +391,19 @@ export interface Instance {
 export async function codebookInstances(id: string): Promise<Instance[] | null> {
   const store = openStore();
   if (store) {
-    await store.hydratePrefix('dataset/', (k) => /\/(consensus\.json|meta\.json)$/.test(k) || /\/labels\/[^/]+\.json$/.test(k));
-    await store.hydratePrefix('generated/', (k) => k.endsWith('/generation.json'));
+    await cachedStoreOp('hydrate:codebook-instances', async () => {
+      await store.hydratePrefix(
+        'dataset/',
+        (k) => /\/(consensus\.json|meta\.json)$/.test(k) || /\/labels\/[^/]+\.json$/.test(k),
+        hydrateOpts,
+      );
+      await hydrateGeneratedMetadata(store);
+      const batches = await batchNames();
+      await Promise.all(batches.map(async (batch) => {
+        await store.hydrateKey(`dataset/${batch}/batch.json`, hydrateOpts);
+        await hydrateRepoInfo(store, batch);
+      }));
+    });
   }
   const bundle = codebookBundle();
   if (!bundle || !bundle.entries.some((e) => e.id === id)) return null;
@@ -406,7 +465,11 @@ export async function codebookInstances(id: string): Promise<Instance[] | null> 
 /** A site's screenshot and size, for crops of its evidence. */
 export async function siteShot(batch: string, slug: string): Promise<InstanceSite> {
   const store = openStore();
-  if (store) await store.hydrateKey(`dataset/${batch}/sites/${slug}/capture/meta.json`);
+  if (store) {
+    await cachedStoreOp(`hydrate:shot-meta:${batch}/${slug}`, () =>
+      store.hydrateKey(`dataset/${batch}/sites/${slug}/capture/meta.json`, hydrateOpts),
+    );
+  }
   const sdir = path.join(P.dataset, batch, 'sites', slug);
   const meta = readJson<any>(path.join(sdir, 'capture', 'meta.json'));
   const shot = path.join(sdir, 'capture', 'screenshot.png');
@@ -426,16 +489,62 @@ export async function siteShot(batch: string, slug: string): Promise<InstanceSit
 export async function hydrateProposals(): Promise<void> {
   const store = openStore();
   if (!store) return;
-  await store.hydratePrefix('proposals/', (k) => k.endsWith('.yaml') || k.endsWith('.yml'));
+  await cachedStoreOp('hydrate:proposals', () =>
+    store.hydratePrefix('proposals/', (k) => k.endsWith('.yaml') || k.endsWith('.yml'), hydrateOpts),
+  );
+}
+
+function isBatchSummaryText(batch: string, key: string): boolean {
+  if (key === `dataset/${batch}/batch.json` || key === `dataset/${batch}/irr.json`) return true;
+  return key.endsWith('/status.json') || key.endsWith('/agreement.json') || key.endsWith('/capture/meta.json');
+}
+
+async function hydrateRepoInfo(store: S3DataStore, batch: string, slug?: string): Promise<void> {
+  const info = readJson<any>(path.join(P.dataset, batch, 'batch.json'));
+  if (!info?.sitesFile) return;
+  let sites: SiteSpec[];
+  try { sites = readSiteList(path.resolve(P.root, info.sitesFile)).sites; } catch { return; }
+  const keys = new Set<string>();
+  for (const s of sites) {
+    if (!s.app || !s.slug) continue;
+    if (slug && s.slug !== slug) continue;
+    const ref = path.resolve(P.root, s.app);
+    const setupKey = path.relative(P.root, ref).split(path.sep).join('/');
+    const exploreKey = path.relative(P.root, path.join(path.dirname(ref), 'explore.json')).split(path.sep).join('/');
+    keys.add(setupKey);
+    keys.add(exploreKey);
+  }
+  if (!keys.size) return;
+  await poolMap([...keys], 8, async (k) => {
+    await store.hydrateKey(k, hydrateOpts);
+  });
+}
+
+async function hydrateGeneratedMetadata(store: S3DataStore): Promise<void> {
+  const { prefixes: batches } = await store.list('generated/', { delimiter: '/' });
+  const sitePrefixes = (await Promise.all(
+    batches.map(async (b) => (await store.list(b, { delimiter: '/' })).prefixes),
+  )).flat();
+  await poolMap(sitePrefixes, 8, async (p) => {
+    await store.hydrateKey(`${p}generation.json`, hydrateOpts);
+  });
 }
 
 async function hydrateBatch(batch: string, slug?: string): Promise<void> {
   const store = openStore();
   if (!store) return;
-  const prefix = slug ? `dataset/${batch}/sites/${slug}/` : `dataset/${batch}/`;
-  await store.hydratePrefix(prefix, isBrowseText);
-  if (slug) await store.hydrateKey(`dataset/${batch}/batch.json`);
-  await store.hydratePrefix(`repos/${batch}/`, (k) => k.endsWith('/setup.json') || k.endsWith('/explore.json'));
+  if (slug) {
+    await cachedStoreOp(`hydrate:site:${batch}/${slug}`, async () => {
+      await store.hydratePrefix(`dataset/${batch}/sites/${slug}/`, isBrowseText, hydrateOpts);
+      await store.hydrateKey(`dataset/${batch}/batch.json`, hydrateOpts);
+      await hydrateRepoInfo(store, batch, slug);
+    });
+    return;
+  }
+  await cachedStoreOp(`hydrate:batch:${batch}`, async () => {
+    await store.hydratePrefix(`dataset/${batch}/`, (k) => isBatchSummaryText(batch, k), hydrateOpts);
+    await hydrateRepoInfo(store, batch);
+  });
 }
 
 async function siteCount(name: string): Promise<number> {
@@ -443,8 +552,10 @@ async function siteCount(name: string): Promise<number> {
   if (local) return local;
   const store = openStore();
   if (!store) return 0;
-  const { prefixes } = await store.list(`dataset/${name}/sites/`, { delimiter: '/' });
-  return prefixes.length;
+  return cachedStoreOp(`remote:site-count:${name}`, async () => {
+    const { prefixes } = await store.list(`dataset/${name}/sites/`, { delimiter: '/' });
+    return prefixes.length;
+  });
 }
 
 async function listTranscripts(batch: string, slug: string): Promise<{ name: string; href: string }[]> {
@@ -455,9 +566,11 @@ async function listTranscripts(batch: string, slug: string): Promise<{ name: str
   }
   const store = openStore();
   if (store) {
-    for (const o of await store.listAll(`dataset/${batch}/sites/${slug}/labels/`)) {
-      if (o.key.endsWith('.jsonl')) names.add(path.posix.basename(o.key));
-    }
+    const remote = await cachedStoreOp(`remote:transcripts:${batch}/${slug}`, async () => {
+      const objs = await store.listAll(`dataset/${batch}/sites/${slug}/labels/`);
+      return objs.filter((o) => o.key.endsWith('.jsonl')).map((o) => path.posix.basename(o.key));
+    });
+    for (const name of remote) names.add(name);
   }
   return [...names].sort().map((name) => ({
     name,

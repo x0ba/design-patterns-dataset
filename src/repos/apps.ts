@@ -156,7 +156,7 @@ export async function portInUse(port: number): Promise<boolean> {
 /** Any HTTP response from localhost:port (IPv4 or IPv6). */
 function answers(port: number): Promise<boolean> {
   const tryHost = (host: string) => new Promise<boolean>((resolve) => {
-    const req = http.get({ host, port, path: '/', timeout: 4000 }, (res) => { res.resume(); resolve(true); });
+    const req = http.get({ host, port, path: '/', timeout: 1500 }, (res) => { res.resume(); resolve(true); });
     req.on('error', () => resolve(false));
     req.on('timeout', () => { req.destroy(); resolve(false); });
   });
@@ -186,7 +186,12 @@ export async function stopStrays(checkout: string, port?: number): Promise<numbe
     if (!cwd || !(cwd === root || cwd.startsWith(root + path.sep))) continue;
     try { process.kill(pid, 'SIGTERM'); stopped.push(pid); } catch { /* gone */ }
   }
-  if (stopped.length) await new Promise((r) => setTimeout(r, 2000));
+  if (stopped.length) {
+    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
+    for (const until = Date.now() + 2000; stopped.some(alive) && Date.now() < until;) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
   return stopped;
 }
 
@@ -259,7 +264,7 @@ export async function startServer(spec: AppSpec, opts: { sandbox: boolean; start
   while (Date.now() < deadline) {
     if (exited !== undefined) throw await fail(`start.sh exited (code ${exited}) before serving on port ${spec.port}.`);
     if (await answers(spec.port)) return { url: `http://localhost:${spec.port}/`, logFile, stop };
-    await new Promise((r) => setTimeout(r, 1000));
+    await new Promise((r) => setTimeout(r, 250));
   }
   throw await fail(`start.sh did not answer on port ${spec.port} within ${opts.startupSeconds}s.`);
 }

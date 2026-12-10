@@ -72,7 +72,13 @@ export interface IndexedElement {
 }
 
 export async function launchBrowser(): Promise<Browser> {
-  return chromium.launch({ args: ['--disable-blink-features=AutomationControlled'] });
+  const args = ['--disable-blink-features=AutomationControlled'];
+  // Use hardware GPU acceleration when available so WebGL/Three.js/Phaser apps
+  // do not crawl under CPU SwiftShader during explore and capture.
+  if (process.env.PLAYWRIGHT_DISABLE_GPU !== '1' && (process.platform === 'darwin' || fs.existsSync('/dev/dri'))) {
+    args.push('--ignore-gpu-blocklist');
+  }
+  return chromium.launch({ args });
 }
 
 export async function openPage(browser: Browser): Promise<Page> {

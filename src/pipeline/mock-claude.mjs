@@ -25,6 +25,7 @@ function result(ok, extra = {}) {
     type: 'result',
     subtype: ok ? 'success' : 'error_during_execution',
     is_error: !ok,
+    session_id: flag('--resume') ?? 'mock-session-1',
     num_turns: 1,
     total_cost_usd: 0,
     usage: { input_tokens: 0, output_tokens: 0 },

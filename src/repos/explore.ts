@@ -73,7 +73,7 @@ export function explorerToolSpecs(maxViews: number): ToolSpec[] {
     },
     {
       name: 'act',
-      description: 'Interact with the page; the action is recorded as a step of the current view. Returns a screenshot afterwards. Semantic targets scroll into view by themselves.',
+      description: 'Interact with the page; each action is recorded as a step of the current view. Pass either a single action or `steps` (an array of up to 10 sequential actions, e.g. filling a sign-in form and clicking submit in one turn). Returns a single screenshot afterwards. Semantic targets scroll into view by themselves.',
       input_schema: {
         type: 'object',
         properties: {
@@ -82,8 +82,24 @@ export function explorerToolSpecs(maxViews: number): ToolSpec[] {
           value: { type: 'string', description: 'fill: text to enter; select: option label or value.' },
           key: { type: 'string', description: 'press: key or chord, e.g. Enter, Escape, Control+K. With a target, pressed in that element.' },
           ms: { type: 'integer', minimum: 0, maximum: 10000, description: 'wait: milliseconds.' },
+          steps: {
+            type: 'array',
+            maxItems: 10,
+            description: 'Batch several sequential actions into one turn (e.g. fill email, fill password, click Sign in).',
+            items: {
+              type: 'object',
+              properties: {
+                action: { enum: ['click', 'dblclick', 'hover', 'fill', 'select', 'press', 'wait'] },
+                target: targetSchema as unknown as Record<string, unknown>,
+                value: { type: 'string' },
+                key: { type: 'string' },
+                ms: { type: 'integer', minimum: 0, maximum: 10000 },
+              },
+              required: ['action'],
+              additionalProperties: false,
+            },
+          },
         },
-        required: ['action'],
         additionalProperties: false,
       },
     },
@@ -177,7 +193,7 @@ export class ExplorerTools {
   }
 
   private async shot(page = this.page!): Promise<ImagePart> {
-    return { mediaType: 'image/jpeg', data: (await page.screenshot({ type: 'jpeg', quality: 70 })).toString('base64') };
+    return { mediaType: 'image/jpeg', data: (await page.screenshot({ type: 'jpeg', quality: 55 })).toString('base64') };
   }
 
   private state(): string {
@@ -209,18 +225,60 @@ export class ExplorerTools {
     return undefined;
   }
 
-  private async act(input: { action: Step['action']; target?: Target; value?: string; key?: string; ms?: number }): Promise<ToolResult> {
-    const over = this.budget();
-    if (over) return over;
-    const step: Step = { action: input.action, ...(input.target ? { target: input.target } : {}), ...(input.value !== undefined ? { value: input.value } : {}), ...(input.key ? { key: input.key } : {}), ...(input.ms !== undefined ? { ms: input.ms } : {}) };
-    if (step.target && 'x' in step.target) {
-      const sy = await this.page!.evaluate(() => window.scrollY);
-      if (sy > 0) return { text: 'Coordinate targets replay only with the window at the top. Call look with y: 0 first, or use a semantic target (it scrolls into view by itself).', isError: true };
+  private async act(input: {
+    action?: Step['action'];
+    target?: Target;
+    value?: string;
+    key?: string;
+    ms?: number;
+    steps?: { action: Step['action']; target?: Target; value?: string; key?: string; ms?: number }[];
+  }): Promise<ToolResult> {
+    const rawList = input.steps?.length
+      ? input.steps.slice(0, 10)
+      : input.action
+        ? [{ action: input.action, target: input.target, value: input.value, key: input.key, ms: input.ms }]
+        : [];
+    if (!rawList.length) return { text: 'act requires either `action` or a non-empty `steps` array.', isError: true };
+    const doneNotes: string[] = [];
+    for (const [i, item] of rawList.entries()) {
+      const over = this.budget();
+      if (over) {
+        return doneNotes.length
+          ? { text: `Completed ${doneNotes.join(' → ')}, then hit action budget (${this.ctx.maxActions}). Save what you have and finish.`, images: [await this.shot()], isError: true }
+          : over;
+      }
+      const step: Step = {
+        action: item.action,
+        ...(item.target ? { target: item.target } : {}),
+        ...(item.value !== undefined ? { value: item.value } : {}),
+        ...(item.key ? { key: item.key } : {}),
+        ...(item.ms !== undefined ? { ms: item.ms } : {}),
+      };
+      if (step.target && 'x' in step.target) {
+        const sy = await this.page!.evaluate(() => window.scrollY);
+        if (sy > 0) {
+          return {
+            text: `Step ${i + 1} (${describeStep(step)}): Coordinate targets replay only with the window at the top. Call look with y: 0 first, or use a semantic target (it scrolls into view by itself).`,
+            images: doneNotes.length ? [await this.shot()] : undefined,
+            isError: true,
+          };
+        }
+      }
+      try {
+        const r = await runStep(this.page!, this.origin, step);
+        this.steps.push(step);
+        const many = r.matched && r.matched > 1 ? ` (${r.matched} matched; used #${step.target && 'nth' in step.target ? step.target.nth ?? 0 : 0})` : '';
+        doneNotes.push(`${describeStep(step)}${many}`);
+      } catch (e) {
+        const prefix = doneNotes.length ? `Completed ${doneNotes.join(' → ')}, then step ${i + 1} ` : '';
+        return {
+          text: `${prefix}(${describeStep(step)}) failed: ${(e as Error).message.split('\n')[0]}. ${this.state()}`,
+          images: [await this.shot()],
+          isError: true,
+        };
+      }
     }
-    const r = await runStep(this.page!, this.origin, step);
-    this.steps.push(step);
-    const many = r.matched && r.matched > 1 ? ` ${r.matched} elements matched this target; used #${step.target && 'nth' in step.target ? step.target.nth ?? 0 : 0}. If that was not the one you meant, make the target more specific.` : '';
-    return { text: `Done: ${describeStep(step)}.${many} ${this.state()}`, images: [await this.shot()] };
+    return { text: `Done: ${doneNotes.join(' → ')}. ${this.state()}`, images: [await this.shot()] };
   }
 
   private async goto(input: { path: string }): Promise<ToolResult> {
@@ -251,46 +309,46 @@ export class ExplorerTools {
     // Replay in a fresh browser context, exactly as capture will.
     const fresh = await openPage(this.ctx.browser);
     let theirs: Signature;
+    let img: ImagePart;
     const preview = path.join(this.ctx.viewsDir, `${input.slug}.png`);
     try {
       await fresh.goto(appUrl(this.origin, recording[0].path!), { waitUntil: 'domcontentloaded', timeout: 45_000 });
-      await settle(fresh, 800);
+      await settle(fresh, 500, { networkIdleMs: 1_500 });
       await replaySteps(fresh, this.origin, recording.slice(1));
       theirs = await signature(fresh);
+      img = await this.shot(fresh);
+
+      const sim = jaccard(mine.words, theirs.words);
+      if (mine.path !== theirs.path || sim < SIMILAR_ENOUGH) {
+        return {
+          text: `The replay did not reach this screen (yours: ${mine.path}; replay: ${theirs.path}; text similarity ${sim.toFixed(2)}, need ${SIMILAR_ENOUGH}). The replayed screen is attached. Adjust the steps — a wait for slow content, a more specific target, or goto a URL closer to the view — and save again.`,
+          images: [img], isError: true,
+        };
+      }
+      for (const v of this.views) {
+        const other = this.signatures.get(v.slug)!;
+        const d = jaccard(other.words, theirs.words);
+        if (other.path === theirs.path && d > DUPLICATE) {
+          return { text: `This looks the same as view "${v.slug}" (same URL, text similarity ${d.toFixed(2)}). Save screens that differ in what the interface shows.`, isError: true };
+        }
+      }
       fs.mkdirSync(this.ctx.viewsDir, { recursive: true });
       await fresh.screenshot({ path: preview });
-    } catch (e) {
-      const img = await this.shot(fresh).catch(() => undefined);
-      await fresh.context().close().catch(() => {});
-      return { text: `Replay failed: ${(e as Error).message.split('\n')[0]}. Fix the steps (goto the screen again and use stabler targets) and save again.`, images: img ? [img] : undefined, isError: true };
-    }
-    const img = await this.shot(fresh);
-    await fresh.context().close().catch(() => {});
 
-    const sim = jaccard(mine.words, theirs.words);
-    if (mine.path !== theirs.path || sim < SIMILAR_ENOUGH) {
-      fs.rmSync(preview, { force: true });
-      return {
-        text: `The replay did not reach this screen (yours: ${mine.path}; replay: ${theirs.path}; text similarity ${sim.toFixed(2)}, need ${SIMILAR_ENOUGH}). The replayed screen is attached. Adjust the steps — a wait for slow content, a more specific target, or goto a URL closer to the view — and save again.`,
-        images: [img], isError: true,
+      const view: SavedView = {
+        slug: input.slug, name: input.name, description: input.description,
+        path: recording[0].path!, steps: recording.slice(1), title: theirs.title, similarity: Math.round(sim * 1000) / 1000,
+        preview: `views/${input.slug}.png`,
       };
+      this.views.push(view);
+      this.signatures.set(view.slug, theirs);
+      return { text: `Saved view "${view.slug}" (${view.steps.length} replay steps, similarity ${sim.toFixed(2)}). ${this.state()}`, images: [img] };
+    } catch (e) {
+      const errImg = await this.shot(fresh).catch(() => undefined);
+      return { text: `Replay failed: ${(e as Error).message.split('\n')[0]}. Fix the steps (goto the screen again and use stabler targets) and save again.`, images: errImg ? [errImg] : undefined, isError: true };
+    } finally {
+      await fresh.context().close().catch(() => {});
     }
-    for (const v of this.views) {
-      const other = this.signatures.get(v.slug)!;
-      const d = jaccard(other.words, theirs.words);
-      if (other.path === theirs.path && d > DUPLICATE) {
-        fs.rmSync(preview, { force: true });
-        return { text: `This looks the same as view "${v.slug}" (same URL, text similarity ${d.toFixed(2)}). Save screens that differ in what the interface shows.`, isError: true };
-      }
-    }
-    const view: SavedView = {
-      slug: input.slug, name: input.name, description: input.description,
-      path: recording[0].path!, steps: recording.slice(1), title: theirs.title, similarity: Math.round(sim * 1000) / 1000,
-      preview: `views/${input.slug}.png`,
-    };
-    this.views.push(view);
-    this.signatures.set(view.slug, theirs);
-    return { text: `Saved view "${view.slug}" (${view.steps.length} replay steps, similarity ${sim.toFixed(2)}). ${this.state()}`, images: [img] };
   }
 
   private finish(input: { summary: string }): ToolResult {
@@ -330,7 +388,8 @@ export function explorerSystem(maxViews: number, maxActions: number): string {
 The harness replays each view in a fresh browser: it opens the path of your last goto (after the sign-in prelude, if you marked one) and repeats the actions you took since. So:
 - Reach each view with as few actions as possible after a goto. If a screen has its own URL, goto it directly.
 - Use targets that find the element regardless of layout: role + name from read_page, a field label, a placeholder, or visible text. Use x/y coordinates only when nothing else works, and only with the window scrolled to the top.
-- If the app needs a sign-in, sign in once, then call mark_signed_in; those steps run before every view.
+- If the app needs a sign-in, batch filling the form and submitting via \`act({ steps: [...] })\`, then call mark_signed_in; those steps run before every view.
+- Batch predictable multi-step UI sequences (such as filling multiple fields or opening a menu then clicking an item) with \`act({ steps: [...] })\` to avoid extra turns.
 - Actions that create or change data run again on every replay, so prefer opening existing items over creating new ones.
 - save_view replays your steps and compares the result with your screen. If they differ, fix the steps and save again.
 

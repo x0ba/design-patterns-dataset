@@ -202,9 +202,25 @@ export interface SampleResult {
   shortfall: Map<string, number>;
 }
 
+async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    for (;;) {
+      const i = next++;
+      if (i >= items.length) break;
+      out[i] = await fn(items[i], i);
+    }
+  }));
+  return out;
+}
+
 /**
  * Screen candidates domain by domain, a chunk at a time, until each quota is
- * full or that domain's candidates run out. `screenFn` is injectable for tests.
+ * full or that domain's candidates run out. Chunks within each round run
+ * concurrently (bounded by `opts.concurrency`, default 4) and results are
+ * applied in domain order so sampling stays deterministic for a given seed.
+ * `screenFn` is injectable for tests.
  */
 export async function sample(
   pool: Map<string, Candidate>,
@@ -212,17 +228,19 @@ export async function sample(
   seed: number,
   chunk: number,
   screenFn: (cands: Candidate[]) => Promise<Map<string, ScreenResult>>,
-  opts: { exclude?: Set<string>; log?: (s: string) => void } = {},
+  opts: { exclude?: Set<string>; log?: (s: string) => void; concurrency?: number } = {},
 ): Promise<SampleResult> {
   const rand = mulberry32(seed ^ 0x5eed);
   const need = new Map(quotas);
   const queues = new Map([...quotas.keys()].map((d) => [d, shuffle([...pool.values()].filter((c) => c.foundFor.includes(d)), rand)]));
   const seen = new Set<string>(opts.exclude ?? []);
   const picked: SampleResult['picked'] = [];
+  const domains = [...quotas.keys()];
+  const concurrency = Math.max(1, opts.concurrency ?? 4);
   let screened = 0;
   for (;;) {
-    let progressed = false;
-    for (const d of quotas.keys()) {
+    const round: { d: string; batch: Candidate[] }[] = [];
+    for (const d of domains) {
       if ((need.get(d) ?? 0) <= 0) continue;
       const q = queues.get(d)!;
       const batch: Candidate[] = [];
@@ -230,21 +248,23 @@ export async function sample(
         const c = q.shift()!;
         if (!seen.has(c.repo.toLowerCase())) { seen.add(c.repo.toLowerCase()); batch.push(c); }
       }
-      if (!batch.length) continue;
-      progressed = true;
-      const results = await screenFn(batch);
+      if (batch.length) round.push({ d, batch });
+    }
+    if (!round.length) break;
+    const roundResults = await mapLimit(round, concurrency, ({ batch }) => screenFn(batch));
+    for (const [idx, { d, batch }] of round.entries()) {
+      const results = roundResults[idx];
       screened += batch.length;
       let took = 0;
       for (const c of batch) {
         const s = results.get(c.repo.toLowerCase());
-        if (!s || !acceptable(s, [...quotas.keys()]) || (need.get(s.domain) ?? 0) <= 0) continue;
+        if (!s || !acceptable(s, domains) || (need.get(s.domain) ?? 0) <= 0) continue;
         need.set(s.domain, need.get(s.domain)! - 1);
         picked.push({ c, s });
         took++;
       }
       opts.log?.(`  ${d}: screened ${batch.length}, took ${took}; ${[...need.values()].reduce((a, b) => a + b, 0)} still needed`);
     }
-    if (!progressed) break;
   }
   return { picked, screened, shortfall: new Map([...need].filter(([, v]) => v > 0)) };
 }
@@ -252,10 +272,11 @@ export async function sample(
 /** Pin each picked repo to its default branch head and assign slugs and ports. */
 export async function toEntries(picked: SampleResult['picked'], basePort: number, domainOrder: string[]): Promise<RepoEntry[]> {
   const sorted = [...picked].sort((a, b) => domainOrder.indexOf(a.s.domain) - domainOrder.indexOf(b.s.domain) || b.c.stars - a.c.stars);
+  const commits = await mapLimit(sorted, 6, async ({ c }) => String((await gh([`repos/${c.repo}/commits/${c.branch}`])).sha));
   const slugs = new Set<string>();
   const out: RepoEntry[] = [];
   for (const [i, { c, s }] of sorted.entries()) {
-    const commit = String((await gh([`repos/${c.repo}/commits/${c.branch}`])).sha);
+    const commit = commits[i];
     const [owner, name] = c.repo.split('/');
     let slug = toSlug(name);
     if (slugs.has(slug)) slug = toSlug(`${owner}-${name}`);

@@ -22,6 +22,7 @@ export {
   loadConfig,
   manifestKeyFor,
   mergeManifest,
+  poolMap,
 } from './model.ts';
 export type { Manifest, ManifestObject, PutResult, StoreConfig } from './model.ts';
 

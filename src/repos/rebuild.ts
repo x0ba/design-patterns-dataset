@@ -16,27 +16,35 @@
 //   rebuild.patch             changes beyond setup.patch (if any)
 // setup.json, explore.json and the views are left as they were.
 
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import type { Browser } from 'playwright';
 import { inspectUrl, type Verification } from '../generate/app.ts';
-import { runCodingSession, withUsageRetry, type CodingSessionOutcome } from '../generate/claude.ts';
+import { mergeSessionOutcomes, runCodingSession, type CodingSessionOutcome } from '../generate/claude.ts';
 import { VIEWPORT } from '../pipeline/capture.ts';
 import type { LocalServer } from '../pipeline/serve.ts';
 import { readJson, writeJson } from '../pipeline/sites.ts';
 import { appUrl } from '../pipeline/steps.ts';
-import { UsageLimitError } from '../pipeline/usage-limit.ts';
+import { usageGate, UsageLimitError } from '../pipeline/usage-limit.ts';
 import { CONTRACT_DIR, startServer, stopStrays, type AppJson } from './apps.ts';
+import { harvestMiseToCache, seedMiseFromCache, sharedCacheRoot } from './cache.ts';
 import type { ExploreRecord } from './explore.ts';
 import { checkoutIn, recordDir, type ReposConfig, type RepoEntry } from './frame.ts';
-import { claudeSandboxProblem, claudeSandboxSettings, setupEnv } from './sandbox.ts';
+import { writeContractChecker } from './preflight.ts';
+import { claudeSandboxProblem, claudeSandboxSettings, findMise, setupEnv } from './sandbox.ts';
 import { clone, git, repairMessage, verifySetup, type SetupRecord } from './setup.ts';
+
+const run = promisify(execFile);
 
 export interface RebuildRecord {
   batch: string;
   slug: string;
   ok: boolean;
   error?: string;
+  /** True when the rebuild succeeded deterministically via .ui-capture/install.sh without an LLM session. */
+  scripted?: boolean;
   host: { platform: string; arch: string };
   model: { model: string; effort?: string };
   sandbox: boolean;
@@ -50,6 +58,16 @@ export interface RebuildRecord {
   repairs: number;
   session?: CodingSessionOutcome;
   patchBytes?: number;
+}
+
+/** Find a setup/build script left in .ui-capture/ by the earlier setup session. */
+export function findInstallScript(checkout: string): string | undefined {
+  for (const name of ['install.sh', 'setup.sh', 'build.sh']) {
+    const f = path.join(checkout, CONTRACT_DIR, name);
+    const st = fs.lstatSync(f, { throwIfNoEntry: false });
+    if (st?.isFile()) return f;
+  }
+  return undefined;
 }
 
 /** The earlier setup session's shell commands, oldest first, trimmed to fit a prompt. */
@@ -73,16 +91,27 @@ export function setupCommands(transcript: string, maxChars = 20_000): string[] {
   return kept;
 }
 
-export function rebuildPrompt(r: RepoEntry, setup: SetupRecord, cfg: ReposConfig, commands: string[]): string {
+export function rebuildPrompt(
+  r: RepoEntry,
+  setup: SetupRecord,
+  cfg: ReposConfig,
+  commands: string[],
+  opts: { installScript?: string; seededTools?: string[]; scriptedError?: string } = {},
+): string {
   const app = setup.app!;
-  return `This is a checkout of ${r.repo} (${r.url}) at commit ${r.commit.slice(0, 12)}. A coding agent already got its UI running on another machine (macOS), with realistic seeded data, and I want the same app running here (Linux, ${process.arch}).
+  const hints: string[] = [];
+  if (opts.seededTools?.length) hints.push(`Cached runtimes already pre-copied into ./${CONTRACT_DIR}/mise/data/installs: ${opts.seededTools.join(', ')} (run \`mise install\` to finish any remaining tools and regenerate shims).`);
+  if (opts.installScript) hints.push(`The earlier setup left a build/install script at ./${path.relative(path.dirname(path.dirname(opts.installScript)), opts.installScript)} — try running it first.`);
+  if (opts.scriptedError) hints.push(`A deterministic scripted attempt already ran and hit this error:\n${opts.scriptedError.slice(0, 1200)}`);
+  return `This is a checkout of ${r.repo} (${r.url}) at commit ${r.commit.slice(0, 12)}. A coding agent already got its UI running on another machine (macOS), with realistic seeded data, and I want the same app running here (${process.platform}, ${process.arch}).
 
 What's restored: the agent's changes to the repo's files (including mise.toml) are applied, and its ./${CONTRACT_DIR}/ files are back: app.json, start.sh, and its seed and stub scripts. What's missing: everything it installed, built, downloaded or seeded. No runtimes, no dependencies, no build output, no databases or data files that were generated rather than written as files.
-
+${hints.length ? `\n${hints.join('\n')}\n` : ''}
 Please reinstall, rebuild and reseed so that ./${CONTRACT_DIR}/start.sh serves the same app with the same kind of data at http://localhost:${r.port}/ (entry ${app.entry}${app.login ? `, login ${JSON.stringify(app.login)}` : ''}).
 - Keep app.json as it is, and keep the stubs, the seed data and the login the same. Change files only where this machine needs it (platform-specific binaries, paths, macOS-only commands).
 - Install runtimes and tools with mise from the existing mise.toml (\`mise install\` installs into ./${CONTRACT_DIR}/mise; its shims come first on PATH). Don't use other copies or download runtimes by hand.
 - start.sh runs with the same PATH and restrictions as your shell, plus no network at all except localhost, so everything must be installed, built and seeded before it runs (or seeded by start.sh itself).
+- Before finishing, run \`node ./${CONTRACT_DIR}/check-contract.mjs\` to verify the contract locally.
 
 app.json notes from the earlier setup: ${app.notes}
 
@@ -103,11 +132,8 @@ export interface RebuildJob {
   cfg: ReposConfig;
   browser: () => Promise<Browser>;
   server: LocalServer;
+  registryUrl?: string;
   log?: (s: string) => void;
-}
-
-export function rebuildRepo(job: RebuildJob): Promise<RebuildRecord> {
-  return withUsageRetry(() => rebuildOnce(job));
 }
 
 /** Copy a record's ui-capture/ back into the checkout, regular files only. */
@@ -118,7 +144,13 @@ function restoreContract(from: string, to: string): void {
   });
 }
 
-async function rebuildOnce(job: RebuildJob): Promise<RebuildRecord> {
+/**
+ * Rebuild a repo checkout from its setup record.
+ * When `sandbox: false` and an install/build script exists, runs it
+ * deterministically first and only invokes Claude if verification fails.
+ * Preserves the checkout and Claude session across usage-limit pauses.
+ */
+export async function rebuildRepo(job: RebuildJob): Promise<RebuildRecord> {
   const { repo: r, cfg } = job;
   const out = recordDir(job.batch, r.slug);
   const setup = readJson<SetupRecord>(path.join(out, 'setup.json'));
@@ -126,6 +158,7 @@ async function rebuildOnce(job: RebuildJob): Promise<RebuildRecord> {
   const unsafe = cfg.setup.sandbox ? claudeSandboxProblem() : undefined;
   if (unsafe) throw new Error(unsafe);
   const checkout = checkoutIn(setup.checkoutRoot ?? cfg.setup.checkoutRoot, job.batch, r.slug);
+  const sharedCacheDir = cfg.setup.sharedCache !== false ? sharedCacheRoot(cfg) : undefined;
   const transcript = path.join(out, 'rebuild.transcript.jsonl');
   fs.rmSync(transcript, { force: true });
   const log = (e: object) => fs.appendFileSync(transcript, JSON.stringify({ t: new Date().toISOString(), ...e }) + '\n');
@@ -133,6 +166,7 @@ async function rebuildOnce(job: RebuildJob): Promise<RebuildRecord> {
   let verification: Verification | undefined;
   let app: AppJson | undefined;
   let session: CodingSessionOutcome | undefined;
+  let scripted = false;
   let repairs = 0;
   let error: string | undefined;
   let brokenViews: RebuildRecord['brokenViews'];
@@ -147,28 +181,82 @@ async function rebuildOnce(job: RebuildJob): Promise<RebuildRecord> {
     if (fs.existsSync(patch)) await git(checkout, 'apply', '--binary', '--whitespace=nowarn', patch);
     else if (setup.changes?.files) throw new Error(`setup changed ${setup.changes.files} files but setup.patch was not kept (over 5 MB); rebuild needs a full setup`);
     restoreContract(path.join(out, 'ui-capture'), path.join(checkout, CONTRACT_DIR));
+    writeContractChecker(checkout);
     // Commit the applied patch so rebuild.patch holds only what the rebuild changes.
     await git(checkout, 'add', '--all');
     await git(checkout, '-c', 'user.name=harness', '-c', 'user.email=harness@localhost', '-c', 'core.hooksPath=/dev/null', 'commit', '--quiet', '--allow-empty', '--no-verify', '-m', 'setup.patch');
-    const prompt = rebuildPrompt(r, setup, cfg, setupCommands(path.join(out, 'setup.transcript.jsonl')));
-    log({ type: 'harness', text: 'rebuild prompt', prompt });
-    session = await runCodingSession({
-      model: cfg.setup.model, effort: cfg.setup.effort, command: cfg.setup.command,
-      cwd: checkout, prompt, tools: cfg.setup.tools, timeoutMs: cfg.setup.timeoutMinutes * 60_000, log,
-      untrustedCwd: true,
-      extraArgs: cfg.setup.sandbox ? ['--settings', JSON.stringify(claudeSandboxSettings(cfg.setup.network))] : [],
-      env: setupEnv(checkout), inheritEnv: false,
-      onTurnEnd: async ({ round }) => {
-        await verify(round);
-        if (verification!.ok || repairs >= cfg.setup.repairRounds) return undefined;
-        repairs++;
-        job.log?.(`  ${r.slug}: not working yet, repair ${repairs}/${cfg.setup.repairRounds}: ${verification!.problems[0].split('\n')[0]}`);
-        return repairMessage(verification!, app?.mode);
-      },
-    });
-    const strays = await stopStrays(checkout).catch(() => []);
-    if (strays.length) log({ type: 'harness', text: `stopped ${strays.length} leftover server process(es): ${strays.join(', ')}` });
-    if (session.timedOut) await verify('timeout');
+
+    const seededTools = sharedCacheDir && setup.tools ? seedMiseFromCache(sharedCacheDir, checkout, setup.tools) : [];
+    const installScript = findInstallScript(checkout);
+    let scriptedError: string | undefined;
+
+    // On unsandboxed machines, try deterministic scripted rebuild first before paying for an LLM session.
+    if (!cfg.setup.sandbox && installScript) {
+      const env = setupEnv(checkout, { registryUrl: job.registryUrl });
+      const mise = findMise();
+      try {
+        if (mise) await run(mise, ['install'], { cwd: checkout, env, timeout: 10 * 60_000, maxBuffer: 32 * 1024 * 1024 });
+        await run('/bin/bash', [installScript], { cwd: checkout, env, timeout: Math.min(cfg.setup.timeoutMinutes, 20) * 60_000, maxBuffer: 32 * 1024 * 1024 });
+        await verify('scripted');
+        if (verification?.ok) {
+          scripted = true;
+          log({ type: 'harness', text: `scripted rebuild succeeded via ${path.basename(installScript)}` });
+        } else {
+          scriptedError = verification?.problems.join('\n') ?? 'verification failed';
+        }
+      } catch (e) {
+        scriptedError = (e as Error).message.slice(0, 1200);
+        log({ type: 'harness', text: 'scripted rebuild failed; falling back to coding agent', error: scriptedError });
+      }
+    }
+
+    if (!scripted) {
+      const prompt = rebuildPrompt(r, setup, cfg, setupCommands(path.join(out, 'setup.transcript.jsonl')), {
+        installScript,
+        seededTools,
+        scriptedError,
+      });
+      log({ type: 'harness', text: 'rebuild prompt', prompt });
+      let resumeSessionId: string | undefined;
+      for (;;) {
+        await usageGate.wait();
+        const turnPrompt = resumeSessionId
+          ? 'The Claude Code usage limit has reset. Please continue right where you left off in this checkout.'
+          : prompt;
+        try {
+          const part = await runCodingSession({
+            model: cfg.setup.model, effort: cfg.setup.effort, command: cfg.setup.command,
+            cwd: checkout, prompt: turnPrompt, tools: cfg.setup.tools, timeoutMs: cfg.setup.timeoutMinutes * 60_000, log,
+            untrustedCwd: true,
+            extraArgs: cfg.setup.sandbox ? ['--settings', JSON.stringify(claudeSandboxSettings(cfg.setup.network))] : [],
+            env: setupEnv(checkout, { registryUrl: job.registryUrl }), inheritEnv: false,
+            persistSession: true,
+            resumeSessionId,
+            onSessionId: (id) => { resumeSessionId = id; },
+            onTurnEnd: async ({ round }) => {
+              await verify(round);
+              if (verification!.ok || repairs >= cfg.setup.repairRounds) return undefined;
+              repairs++;
+              job.log?.(`  ${r.slug}: not working yet, repair ${repairs}/${cfg.setup.repairRounds}: ${verification!.problems[0].split('\n')[0]}`);
+              return repairMessage(verification!, app?.mode);
+            },
+          });
+          session = mergeSessionOutcomes(session, part);
+          break;
+        } catch (e) {
+          if (e instanceof UsageLimitError) {
+            log({ type: 'harness', text: `paused for usage limit (will ${resumeSessionId ? `resume session ${resumeSessionId}` : 'retry in existing checkout'})` });
+            continue;
+          }
+          throw e;
+        }
+      }
+      const strays = await stopStrays(checkout).catch(() => []);
+      if (strays.length) log({ type: 'harness', text: `stopped ${strays.length} leftover server process(es): ${strays.join(', ')}` });
+      if (session?.timedOut) await verify('timeout');
+    }
+
+    if (sharedCacheDir) harvestMiseToCache(sharedCacheDir, checkout);
     if (!verification?.ok) error = verification?.problems.join(' | ') ?? 'no verification';
     else brokenViews = await checkViews(job, setup, checkout);
     await git(checkout, 'add', '--all', '--intent-to-add').catch(() => '');
@@ -176,12 +264,12 @@ async function rebuildOnce(job: RebuildJob): Promise<RebuildRecord> {
     patchBytes = Buffer.byteLength(diff);
     if (diff && patchBytes <= 5 * 1024 * 1024) fs.writeFileSync(path.join(out, 'rebuild.patch'), diff);
   } catch (e) {
-    if (e instanceof UsageLimitError) throw e;
     error = (e as Error).message;
   }
   const appChanged = !!app && JSON.stringify(app) !== JSON.stringify(setup.app);
   const record: RebuildRecord = {
     batch: job.batch, slug: r.slug, ok: !error && !!verification?.ok, ...(error ? { error } : {}),
+    ...(scripted ? { scripted } : {}),
     host: { platform: process.platform, arch: process.arch },
     model: { model: cfg.setup.model, ...(cfg.setup.effort ? { effort: cfg.setup.effort } : {}) }, sandbox: cfg.setup.sandbox,
     startedAt, finishedAt: new Date().toISOString(), verification,

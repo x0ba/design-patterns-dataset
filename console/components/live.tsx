@@ -1,7 +1,7 @@
 'use client';
 
 import { usePathname, useRouter } from 'next/navigation';
-import { startTransition, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import type { Change } from '@/lib/live';
 
 /** Does this file change affect what the page at `pathname` shows? */
@@ -34,6 +34,18 @@ export function Live() {
   const path = useRef(pathname);
   path.current = pathname;
   const [state, setState] = useState<keyof typeof TEXT>('wait');
+  const [isPending, startTransition] = useTransition();
+  const pending = useRef(false);
+  pending.current = isPending;
+  const dirty = useRef(false);
+  const triggerRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    if (!isPending && dirty.current) {
+      dirty.current = false;
+      triggerRef.current();
+    }
+  }, [isPending]);
 
   useEffect(() => {
     const es = new EventSource('/api/events');
@@ -45,6 +57,10 @@ export function Live() {
     let last = 0;
     let trailing: ReturnType<typeof setTimeout> | undefined;
     const refresh = () => {
+      if (pending.current) {
+        dirty.current = true;
+        return;
+      }
       const wait = last + THROTTLE_MS - Date.now();
       if (wait > 0) {
         trailing ??= setTimeout(() => { trailing = undefined; refresh(); }, wait);
@@ -58,9 +74,12 @@ export function Live() {
         hold.addEventListener('mouseleave', () => { held = false; refresh(); }, { once: true });
         return;
       }
+      dirty.current = false;
+      pending.current = true;
       last = Date.now();
       startTransition(() => router.refresh());
     };
+    triggerRef.current = refresh;
     es.addEventListener('hello', () => {
       setState('on');
       // After a reconnect, anything could have changed while we were away.
@@ -72,7 +91,7 @@ export function Live() {
       if (changes.some((c) => affects(c, path.current))) refresh();
     });
     es.onerror = () => setState(es.readyState === EventSource.CLOSED ? 'off' : 'wait');
-    return () => { es.close(); clearTimeout(trailing); };
+    return () => { es.close(); clearTimeout(trailing); triggerRef.current = () => {}; };
   }, [router]);
 
   return (

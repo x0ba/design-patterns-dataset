@@ -28,12 +28,20 @@ export interface ReposConfig {
   setup: {
     model: string;
     effort?: string;
+    /** Effort used for repair rounds or fallback escalation when a lighter tier fails. */
+    repairEffort?: string;
+    /** Optional lighter model/effort tier tried first for repos screened as static. */
+    staticTier?: ModelChoice & { timeoutMinutes?: number };
     command?: string;
     tools: string[];
     timeoutMinutes: number;
     repairRounds: number;
     /** Where checkouts live (outside the repo: node_modules for a batch run to many GB). ~ is expanded. */
     checkoutRoot: string;
+    /** Share mise runtime installs and cached npm tarballs across checkouts under <checkoutRoot>/_shared-cache. */
+    sharedCache?: boolean;
+    /** Prune node_modules and caches after a verified static build (only .ui-capture/out is needed for explore/label). */
+    pruneStatic?: boolean;
     /** Server-mode apps listen on basePort + their index in the frame. */
     basePort: number;
     /** How long a server-mode app may take to start answering. */
@@ -92,6 +100,8 @@ export function readReposConfig(file = path.join(P.root, 'config', 'repos.yaml')
   c.setup.basePort ??= 4400;
   c.setup.startupSeconds ??= 180;
   c.setup.sandbox ??= true;
+  c.setup.sharedCache ??= true;
+  c.setup.pruneStatic ??= true;
   c.setup.checkoutRoot ??= '~/.cache/design-patterns-dataset/repos';
   c.explorer.id ??= 'explorer';
   c.explorer.maxViews ??= 5;

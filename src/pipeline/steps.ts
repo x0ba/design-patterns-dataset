@@ -126,10 +126,11 @@ export function matches(page: Page, t: Target): Locator | undefined {
 }
 
 /** Wait for the UI to settle after navigation or an interaction. */
-export async function settle(page: Page, ms = 600): Promise<void> {
+export async function settle(page: Page, ms = 350, opts?: { networkIdleMs?: number }): Promise<void> {
+  const idle = opts?.networkIdleMs ?? 1_000;
   await page.waitForLoadState('domcontentloaded', { timeout: STEP_TIMEOUT }).catch(() => {});
-  await page.waitForLoadState('networkidle', { timeout: 3_000 }).catch(() => {});
-  await page.waitForTimeout(ms);
+  if (idle > 0) await page.waitForLoadState('networkidle', { timeout: idle }).catch(() => {});
+  if (ms > 0) await page.waitForTimeout(ms);
 }
 
 /** Run one step. Returns how many elements matched a semantic target. */
@@ -138,7 +139,7 @@ export async function runStep(page: Page, origin: string, s: Step): Promise<{ ma
   if (problems.length) throw new Error(problems.join('; '));
   if (s.action === 'goto') {
     await page.goto(appUrl(origin, s.path!), { waitUntil: 'domcontentloaded', timeout: 45_000 });
-    await settle(page, 800);
+    await settle(page, 500, { networkIdleMs: 1_500 });
     return {};
   }
   if (s.action === 'wait') {
@@ -147,10 +148,15 @@ export async function runStep(page: Page, origin: string, s: Step): Promise<{ ma
   }
   if (s.action === 'press' && !s.target) {
     await page.keyboard.press(s.key!);
-    await settle(page, 400);
+    await settle(page, 250, { networkIdleMs: 500 });
     return {};
   }
   const t = s.target!;
+  const settleAfter = async () => {
+    if (s.action === 'fill' || s.action === 'hover') await settle(page, 150, { networkIdleMs: 0 });
+    else if (s.action === 'press') await settle(page, 250, { networkIdleMs: 500 });
+    else await settle(page, 350, { networkIdleMs: 1_000 });
+  };
   if ('x' in t) {
     if (s.action === 'click') await page.mouse.click(t.x, t.y);
     else if (s.action === 'dblclick') await page.mouse.dblclick(t.x, t.y);
@@ -161,7 +167,7 @@ export async function runStep(page: Page, origin: string, s: Step): Promise<{ ma
       else if (s.action === 'press') await page.keyboard.press(s.key!);
       else throw new Error('select needs a semantic target, not coordinates');
     }
-    await settle(page);
+    await settleAfter();
     return {};
   }
   const all = matches(page, t)!;
@@ -177,7 +183,7 @@ export async function runStep(page: Page, origin: string, s: Step): Promise<{ ma
     case 'select': await el.selectOption({ label: s.value! }, { timeout: STEP_TIMEOUT }).catch(() => el.selectOption(s.value!, { timeout: STEP_TIMEOUT })); break;
     case 'press': await el.press(s.key!, { timeout: STEP_TIMEOUT }); break;
   }
-  await settle(page);
+  await settleAfter();
   return { matched };
 }
 
