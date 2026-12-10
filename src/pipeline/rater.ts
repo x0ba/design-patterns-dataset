@@ -6,7 +6,7 @@ import path from 'node:path';
 import type { Browser } from 'playwright';
 import type { CodebookBundle } from '../codebook/bundle.ts';
 import type { CaptureMeta, IndexedElement } from './capture.ts';
-import { listManuals, manualContext, rankManual } from './manual.ts';
+import { approvedGuideText, readGuide } from './guide.ts';
 import { firstMessage, modelLabelSchema, NUDGE, systemPrompt } from './prompt.ts';
 import { providerFor, type RaterConfig } from './provider.ts';
 import { RaterTools, toolSpecs } from './tools.ts';
@@ -71,17 +71,11 @@ async function runRaterOnce(job: RaterJob): Promise<Label> {
       ? { image: { mediaType: 'image/png' as const, data: fs.readFileSync(path.join(job.captureDir, 'viewport.png')).toString('base64') } }
       : await tools.crop({ y: 0, height: meta.viewport.height });
     const provider = await providerFor(rater);
-    const manual = manualContext(rankManual(listManuals(), {
-      batch: job.batch,
-      site: job.site.slug,
-      url: job.site.url,
-      title: meta.title,
-      domain: job.site.domain ?? '',
-    }));
-    const text = firstMessage({ url: job.site.url, meta, styles, elements, a11yLines, siteNote: job.site.note, ...(manual ? { manual } : {}) });
-    log({ type: 'prompt', turn: 0, data: { first: text } });
+    const text = firstMessage({ url: job.site.url, meta, styles, elements, a11yLines, siteNote: job.site.note });
+    const system = systemPrompt(codebook, approvedGuideText(readGuide()));
+    log({ type: 'prompt', turn: 0, data: { system, first: text } });
     const outcome = await provider.run(rater, {
-      system: systemPrompt(codebook),
+      system,
       tools: toolSpecs(modelLabelSchema()),
       first: {
         text,

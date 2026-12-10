@@ -189,7 +189,7 @@ export function Viewer({ d, levels }: { d: SiteDetail; levels: Record<string, st
             <>
               <p className="small muted side-note">
                 {source === 'manual'
-                  ? <>Hand label{d.manual ? ` by ${d.manual.author}` : ''}. It overrides model codes on the patterns it sets.</>
+                  ? <>Hand label{d.manual ? ` by ${d.manual.author}` : ''}. It teaches the labeling guide. The model vote stays the consensus.</>
                   : v.consensus
                   ? <>Majority vote across raters. Region boxes come from <span className="mono">{Object.keys(d.labels)[0] ?? 'no rater'}</span>.</>
                   : <>

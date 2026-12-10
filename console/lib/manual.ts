@@ -2,7 +2,7 @@ import path from 'node:path';
 import { openStore } from '../../src/data-store/index.ts';
 import { DataStoreConflict } from '../../src/data-store/model.ts';
 import type { SnapTarget } from '../../src/pipeline/geometry.ts';
-import { scoreSite } from '../../src/irr/site.ts';
+import { fillBlankReasoning, readGuide } from '../../src/pipeline/guide.ts';
 import type { IndexedElement } from '../../src/pipeline/capture.ts';
 import {
   manualCatalog,
@@ -13,6 +13,7 @@ import {
   type ManualCatalogEntry,
   type ManualDraft,
   type ManualLabel,
+  type ManualRegion,
 } from '../../src/pipeline/manual.ts';
 import { readJson } from '../../src/pipeline/sites.ts';
 import { P } from '../../src/paths.ts';
@@ -70,7 +71,8 @@ export async function saveManualLabel(batch: string, slug: string, draft: Manual
   const frame = meta?.screenshot;
   if (!frame?.width || !frame.height) return { errors: ['This site has no capture yet.'] };
   const status = readJson<{ url?: string; domain?: string }>(path.join(dir, 'status.json'));
-  const parsed = parseManual(draft, {
+  const mode = readGuide()?.reasoning ?? 'optional';
+  const base = {
     book,
     batch,
     site: slug,
@@ -79,11 +81,28 @@ export async function saveManualLabel(batch: string, slug: string, draft: Manual
     domain: status?.domain || '',
     frame: { width: frame.width, height: frame.height },
     now: new Date().toISOString(),
-  });
+    reasoning: mode,
+  };
+  let working = draft;
+  switch (mode) {
+    case 'optional': {
+      const preview = parseManual(draft, { ...base, reasoning: 'optional' });
+      if (!preview.label) return { errors: preview.errors };
+      const filled = await fillBlankReasoning(preview.label.regions, mode, inferRegion);
+      if (filled.errors.length) return { errors: filled.errors };
+      working = { ...draft, regions: filled.regions };
+      break;
+    }
+    case 'required':
+      break;
+    default: {
+      const never: never = mode;
+      return { errors: [never] };
+    }
+  }
+  const parsed = parseManual(working, base);
   if (!parsed.label) return { errors: parsed.errors };
   writeManual(parsed.label);
-  const info = readJson<{ raters?: { id: string }[] }>(path.join(P.dataset, batch, 'batch.json'));
-  scoreSite(batch, slug, info?.raters?.map((r) => r.id) ?? []);
   const store = openStore();
   if (!store) return { label: parsed.label, errors: [], store: 'local' };
   try {
@@ -97,4 +116,13 @@ export async function saveManualLabel(batch: string, slug: string, draft: Manual
 
 export function loadManual(batch: string, slug: string): ManualLabel | undefined {
   return readManual(batch, slug);
+}
+
+async function inferRegion(region: ManualRegion): Promise<string> {
+  const mock = process.env.CLAUDE_MOCK;
+  if (mock === 'ok' || mock === 'fail') {
+    const what = region.purpose || region.label || region.role;
+    return `Inferred from the drawing: ${what}.`;
+  }
+  throw new Error('Reasoning is blank. Inferring it would send the screenshot to claude-opus-5-5. That call was not run.');
 }

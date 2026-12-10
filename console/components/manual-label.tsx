@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   lassoPolygon,
@@ -9,6 +10,7 @@ import {
   type RegionGeometry,
   type SnapTarget,
 } from '../../src/pipeline/geometry.ts';
+import type { ReasoningMode } from '../../src/pipeline/guide.ts';
 import type { ManualCatalogEntry, ManualEntry, ManualLabel, ManualRegion } from '../../src/pipeline/manual.ts';
 
 type Tool = 'rect' | 'polygon' | 'lasso' | 'element';
@@ -28,6 +30,7 @@ export function ManualLabelEditor({
   elements,
   screenshot,
   frame,
+  reasoning,
 }: {
   batch: string;
   slug: string;
@@ -36,6 +39,7 @@ export function ManualLabelEditor({
   elements: SnapTarget[];
   screenshot: string | null;
   frame: { width: number; height: number } | null;
+  reasoning: ReasoningMode;
 }) {
   const [author, setAuthor] = useState(saved?.author ?? 'daniel');
   const [note, setNote] = useState(saved?.note ?? '');
@@ -231,7 +235,8 @@ export function ManualLabelEditor({
     <section className="panel manual" aria-labelledby="manual-h" data-live-hold>
       <div className="panel-head">
         <h2 id="manual-h">Manual label</h2>
-        <p className="small muted">Hand codes stay separate from model raters. Where they disagree, the hand code wins, and later labeling runs see the closest ones.</p>
+        <p className="small muted">Hand codes stay separate from model raters. They teach the labeling guide, which every rater reads. <Link href="/guide">Open the guide</Link>.</p>
+        <p className="small muted">{reasoning === 'required' ? 'Reasoning is required on every region.' : 'Reasoning is optional. Leave it blank and saving infers it from the drawing, marked inferred so you can correct it.'}</p>
       </div>
       <div className="manual-grid">
         <div>
@@ -274,6 +279,13 @@ export function ManualLabelEditor({
                   <span className="small muted">{r.geometry.kind === 'rect' ? 'rect' : `polygon ${r.geometry.points.length}`}</span>
                   <label className="small">Role <input aria-label={`Role for ${r.id}`} value={r.role} onChange={(e) => setRegions((rs) => rs.map((x) => x.id === r.id ? { ...x, role: e.target.value } : x))} /></label>
                   <label className="small">Label <input aria-label={`Label for ${r.id}`} value={r.label} onChange={(e) => setRegions((rs) => rs.map((x) => x.id === r.id ? { ...x, label: e.target.value } : x))} /></label>
+                  <label className="small">Layout <textarea aria-label={`Layout for ${r.id}`} rows={2} value={r.layout ?? ''} placeholder="How this area is arranged" onChange={(e) => setRegions((rs) => rs.map((x) => x.id === r.id ? { ...x, layout: e.target.value } : x))} /></label>
+                  <label className="small">Purpose <textarea aria-label={`Purpose for ${r.id}`} rows={2} value={r.purpose ?? ''} placeholder="What this area is used for" onChange={(e) => setRegions((rs) => rs.map((x) => x.id === r.id ? { ...x, purpose: e.target.value } : x))} /></label>
+                  <label className="small">Reasoning <textarea aria-label={`Reasoning for ${r.id}`} rows={3} value={r.reasoning?.text ?? ''} placeholder={reasoning === 'required' ? 'Why you coded it this way' : 'Leave blank to infer'} onChange={(e) => {
+                    const text = e.target.value;
+                    setRegions((rs) => rs.map((x) => x.id === r.id ? { ...x, reasoning: text.trim() ? { text, source: 'authored' } : undefined } : x));
+                  }} /></label>
+                  {r.reasoning?.source === 'inferred' ? <p className="small">Inferred. Edit it to make it yours.</p> : null}
                   <button type="button" className="btn ghost" onClick={() => setRegions((rs) => rs.filter((x) => x.id !== r.id))}>Remove {r.id}</button>
                 </li>
               ))}

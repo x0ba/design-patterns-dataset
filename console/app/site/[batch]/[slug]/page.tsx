@@ -5,6 +5,7 @@ import { ManualLabelEditor } from '@/components/manual-label';
 import { Stats, type StatProps } from '@/components/stats';
 import { AgreementPanel, Viewer } from '@/components/viewer';
 import { codebookBundle, siteDetail } from '@/lib/data';
+import { loadGuide } from '@/lib/guide';
 import { editorCatalog, loadEditorTargets } from '@/lib/manual';
 import { band, BAND_LABEL, enc, fmt, plural, repoHref, STATE_LABEL } from '@/lib/format';
 
@@ -81,6 +82,7 @@ export default async function SitePage({ params }: PageProps<'/site/[batch]/[slu
         elements={await loadEditorTargets(d.batch, d.slug)}
         screenshot={d.screenshot}
         frame={d.meta?.screenshot?.width ? { width: d.meta.screenshot.width, height: d.meta.screenshot.height } : null}
+        reasoning={(await loadGuide()).reasoning}
       />
       <AgreementPanel d={d} />
     </>

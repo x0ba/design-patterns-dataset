@@ -1,7 +1,3 @@
-// Region geometry for a label. Rectangles stay valid. A polygon is the closed
-// ring produced by clicking points or by a freehand lasso. Extend this union
-// when a new kind is stored; do not add a second geometry field on the region.
-
 export interface Point { x: number; y: number }
 
 export interface RectGeometry {
@@ -58,7 +54,6 @@ export function rectFromDrag(a: Point, b: Point): RectGeometry | undefined {
   return { kind: 'rect', x, y, width, height };
 }
 
-/** Drop points that sit on the previous one. The ring closes last-to-first. */
 export function lassoPolygon(stroke: Point[]): PolygonGeometry | undefined {
   const points: Point[] = [];
   for (const p of stroke) {
@@ -92,7 +87,6 @@ function pointInRect(p: Point, r: SnapTarget['bbox']): boolean {
   return p.x >= r.x && p.y >= r.y && p.x <= r.x + r.width && p.y <= r.y + r.height;
 }
 
-/** Elements the lasso closed over. Each match is stored as that element's rectangle. */
 export function snapElements(stroke: Point[], elements: SnapTarget[]): SnapTarget[] {
   const poly = lassoPolygon(stroke);
   if (!poly) return [];
@@ -123,7 +117,6 @@ export function geometryError(g: unknown, frame: Frame, where: string): string |
   return undefined;
 }
 
-/** Bare rectangles stay valid. Stored polygons and rects always carry `kind`. */
 export function asGeometry(g: unknown): RegionGeometry | undefined {
   if (!g || typeof g !== 'object') return undefined;
   const o = g as Record<string, unknown>;

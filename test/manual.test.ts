@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { applyManual, consensusLabel } from '../src/irr/site.ts';
+import { consensusLabel } from '../src/irr/site.ts';
 import { lassoPolygon, snapElements } from '../src/pipeline/geometry.ts';
 import type { Label } from '../src/pipeline/label.ts';
-import { manualContext, parseManual, rankManual, type ManualCodebook } from '../src/pipeline/manual.ts';
+import { parseManual, type ManualCodebook } from '../src/pipeline/manual.ts';
 
 const book: ManualCodebook = {
   version: '9.9.9',
@@ -58,23 +58,34 @@ test('a bad dim value is rejected', () => {
   assert.equal(parsed.label, undefined);
 });
 
-test('manual context names the code and says the hand label wins', () => {
-  const saved = parseManual(draft(), ctx).label!;
-  const other = parseManual(draft({
-    note: 'A different product',
-    entries: [{ id: 'card', status: 'present', dims: { media: 'none' } }],
-    regions: [],
-  }), { ...ctx, batch: 'other', site: 'news', url: 'https://daily.invalid', title: 'Daily paper', domain: 'news-publishing' }).label!;
-  const ranked = rankManual([saved, other], { batch: 'fresh', site: 'next', url: 'https://ledger.example/next', title: 'Wayfarer notes', domain: 'productivity' });
-  assert.equal(ranked.examples[0].site, 'ledger');
-  assert.equal(ranked.examples.some((m) => m.site === 'news'), false);
-  const text = manualContext(ranked);
-  assert.match(text, /card present media=top-image/);
-  assert.match(text, /takes precedence/);
-  assert.match(text, /polygon 3 points/);
+test('a region keeps layout, purpose, and authored reasoning', () => {
+  const parsed = parseManual(draft({
+    regions: [{
+      id: 'board', role: 'main', label: 'The board',
+      geometry: { kind: 'rect', x: 10, y: 10, width: 200, height: 80 },
+      patterns: ['card'],
+      layout: 'Image above the title.',
+      purpose: 'A card for one entry.',
+      reasoning: { text: 'The image is the first thing in the card.', source: 'authored' },
+    }],
+  }), ctx);
+  assert.deepEqual(parsed.errors, []);
+  const region = parsed.label!.regions[0];
+  assert.equal(region.layout, 'Image above the title.');
+  assert.equal(region.purpose, 'A card for one entry.');
+  assert.deepEqual(region.reasoning, { text: 'The image is the first thing in the card.', source: 'authored' });
 });
 
-test('a manual code replaces the model vote and stays out of the rater list', () => {
+test('required reasoning rejects a blank region and optional does not', () => {
+  const required = parseManual(draft(), { ...ctx, reasoning: 'required' });
+  assert.ok(required.errors.some((e) => e.includes('reasoning is required')));
+  assert.equal(required.label, undefined);
+  const optional = parseManual(draft(), { ...ctx, reasoning: 'optional' });
+  assert.equal(optional.errors.length, 0);
+  assert.equal(optional.label!.regions[0].reasoning, undefined);
+});
+
+test('the model vote stays the consensus', () => {
   const model = (rater: string, media: string): Label => ({
     schemaVersion: '1.0.0', codebookVersion: '9.9.9', batch: 'pilot',
     site: { slug: 'ledger', url: 'https://ledger.example/app', finalUrl: 'https://ledger.example/app', status: 200, title: 'Wayfarer Ledger', capturedAt: '', viewport: { width: 1440, height: 900 }, screenshot: { ref: '', width: 1440, height: 3000 }, userAgent: '', domain: 'productivity' },
@@ -86,14 +97,10 @@ test('a manual code replaces the model vote and stays out of the rater list', ()
   });
   const labels = [model('r1', 'none'), model('r2', 'none')];
   const vote = consensusLabel(labels, ['r1', 'r2'])!;
-  assert.equal(vote.patterns.find((p) => p.id === 'card')!.dims.media, 'none');
-  const manual = parseManual(draft(), ctx).label!;
-  const next = applyManual(vote, manual)!;
-  const card = next.patterns.find((p) => p.id === 'card')!;
-  assert.equal(card.dims.media, 'top-image');
-  assert.equal(card.authority, 'manual');
-  assert.equal(next.manualAuthor, 'daniel');
-  assert.deepEqual(next.raters, ['r1', 'r2']);
+  const card = vote.patterns.find((p) => p.id === 'card')!;
+  assert.equal(card.dims.media, 'none');
+  assert.equal('authority' in card, false);
+  assert.deepEqual(vote.raters, ['r1', 'r2']);
 });
 
 test('a lasso closes into a polygon and an element lasso keeps the element rect', () => {

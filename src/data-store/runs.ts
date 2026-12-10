@@ -13,6 +13,7 @@ export async function hydrateRun(input: CreateJobInput): Promise<void> {
   const b = input.batch;
   if (input.kind === 'label' || input.kind === 'irr') await store.hydratePrefix(`dataset/${b}/`);
   if (input.kind === 'label') await store.hydratePrefix('dataset/', (k) => k.endsWith('/manual.json'));
+  if (input.kind === 'label') await store.hydrateKey('dataset/labeling-guide.json');
   if (input.kind === 'label') await store.hydratePrefix(`proposals/${b}/`);
   if (input.kind === 'briefs' || input.kind === 'generate') await store.hydrateKey(`briefs/${b}.yaml`);
   if (input.kind === 'generate') await store.hydratePrefix(`generated/${b}/`);

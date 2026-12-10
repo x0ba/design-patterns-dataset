@@ -1,13 +1,9 @@
-// A curator's hand label for one captured site. Same codebook codes as a model
-// label (entry id, status, dims). Stored beside the capture, never as a rater
-// file, so agreement stays model-only and a manual code wins where they disagree.
-
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Level, Select } from '../codebook/types.ts';
 import { P } from '../paths.ts';
 import { asGeometry, geometryError, type Frame, type RegionGeometry } from './geometry.ts';
-import type { Status } from './label.ts';
+import type { RegionReasoning, Status } from './label.ts';
 import { readJson, siteDir, writeJson } from './sites.ts';
 
 export interface ManualEntry {
@@ -22,6 +18,9 @@ export interface ManualRegion {
   label: string;
   geometry: RegionGeometry;
   patterns: string[];
+  layout?: string;
+  purpose?: string;
+  reasoning?: RegionReasoning;
 }
 
 export interface ManualLabel {
@@ -123,6 +122,7 @@ export function parseManual(draft: ManualDraft, ctx: {
   domain: string;
   frame: Frame;
   now: string;
+  reasoning?: 'required' | 'optional';
 }): { label?: ManualLabel; errors: string[] } {
   const errors: string[] = [];
   const author = typeof draft.author === 'string' ? draft.author.trim() : '';
@@ -130,7 +130,7 @@ export function parseManual(draft: ManualDraft, ctx: {
   const note = typeof draft.note === 'string' ? draft.note : '';
   if (note.length > 4000) errors.push('note: keep it under 4000 characters');
   const entries = parseEntries(draft.entries, ctx.book, errors);
-  const regions = parseRegions(draft.regions, ctx.frame, new Set(entries.filter((e) => e.status !== 'absent').map((e) => e.id)), errors);
+  const regions = parseRegions(draft.regions, ctx.frame, new Set(entries.filter((e) => e.status !== 'absent').map((e) => e.id)), errors, ctx.reasoning ?? 'optional');
   if (!entries.length) errors.push('add at least one codebook entry');
   if (errors.length) return { errors };
   return {
@@ -206,7 +206,7 @@ function parseDims(raw: unknown, entry: CodeEntry, status: Status, where: string
   return dims;
 }
 
-function parseRegions(raw: unknown, frame: Frame, present: Set<string>, errors: string[]): ManualRegion[] {
+function parseRegions(raw: unknown, frame: Frame, present: Set<string>, errors: string[], mode: 'required' | 'optional'): ManualRegion[] {
   if (!Array.isArray(raw)) {
     errors.push('regions: expected a list');
     return [];
@@ -231,100 +231,41 @@ function parseRegions(raw: unknown, frame: Frame, present: Set<string>, errors: 
     for (const p of patterns) {
       if (!present.has(p)) errors.push(`${where}: pattern "${p}" is not a present or uncertain entry on this label`);
     }
-    if (!geoErr && geometry && REGION_ID.test(id) && role) out.push({ id, role, label, geometry, patterns });
+    const reading = parseReading(r, where, mode, errors);
+    if (!geoErr && geometry && REGION_ID.test(id) && role) out.push({ id, role, label, geometry, patterns, ...reading });
   }
   return out;
 }
 
-export interface ManualTarget {
-  batch: string;
-  site: string;
-  url: string;
-  title: string;
-  domain: string;
+function parseReading(
+  r: Record<string, unknown>,
+  where: string,
+  mode: 'required' | 'optional',
+  errors: string[],
+): Pick<ManualRegion, 'layout' | 'purpose' | 'reasoning'> {
+  const layout = typeof r.layout === 'string' ? r.layout.trim() : '';
+  const purpose = typeof r.purpose === 'string' ? r.purpose.trim() : '';
+  const reasoning = parseReasoning(r.reasoning, where, errors);
+  if (mode === 'required' && !reasoning) errors.push(`${where}: reasoning is required`);
+  return {
+    ...(layout ? { layout } : {}),
+    ...(purpose ? { purpose } : {}),
+    ...(reasoning ? { reasoning } : {}),
+  };
 }
 
-const STOP = new Set(['the', 'and', 'for', 'with', 'from', 'that', 'this', 'www']);
-
-function tokens(s: string): Set<string> {
-  return new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !STOP.has(w)));
-}
-
-function hostOf(url: string): string {
-  try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; }
-}
-
-function pathOf(url: string): string {
-  try { return new URL(url).pathname; } catch { return ''; }
-}
-
-export function scoreManual(example: ManualLabel, target: ManualTarget): number {
-  if (example.batch === target.batch && example.site === target.site) return 0;
-  let score = 0;
-  const host = hostOf(target.url);
-  if (host && host === hostOf(example.url)) score += 6;
-  if (target.domain && target.domain === example.domain) score += 3;
-  const title = tokens(target.title);
-  const other = tokens(`${example.title} ${example.note}`);
-  for (const w of title) if (other.has(w)) score += 2;
-  const pathTokens = tokens(pathOf(target.url));
-  for (const w of tokens(pathOf(example.url))) if (pathTokens.has(w)) score += 1;
-  return score;
-}
-
-export function rankManual(all: ManualLabel[], target: ManualTarget, limit = 3): { binding?: ManualLabel; examples: ManualLabel[] } {
-  const binding = all.find((m) => m.batch === target.batch && m.site === target.site);
-  const examples = all
-    .filter((m) => m !== binding)
-    .map((m) => ({ m, s: scoreManual(m, target) }))
-    .filter((x) => x.s > 0)
-    .sort((a, b) => b.s - a.s || b.m.labeledAt.localeCompare(a.m.labeledAt))
-    .slice(0, limit)
-    .map((x) => x.m);
-  return { ...(binding ? { binding } : {}), examples };
-}
-
-function fmtDims(dims: Record<string, string | string[]>): string {
-  const parts = Object.entries(dims).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join('+') : v}`);
-  return parts.length ? ` ${parts.join(' ')}` : '';
-}
-
-function fmtGeometry(g: RegionGeometry): string {
-  switch (g.kind) {
-    case 'rect':
-      return `rect ${Math.round(g.x)},${Math.round(g.y)} ${Math.round(g.width)}x${Math.round(g.height)}`;
-    case 'polygon':
-      return `polygon ${g.points.length} points`;
-    default: {
-      const never: never = g;
-      return never;
-    }
+function parseReasoning(raw: unknown, where: string, errors: string[]): RegionReasoning | undefined {
+  if (raw == null || raw === '') return undefined;
+  if (typeof raw !== 'object') {
+    errors.push(`${where}: reasoning must be text and a source`);
+    return undefined;
   }
-}
-
-function fmtLabel(m: ManualLabel): string {
-  const lines = [
-    `batch ${m.batch} / ${m.site}`,
-    m.domain ? `domain ${m.domain}` : '',
-    m.note ? `note: ${m.note}` : '',
-    ...m.entries.map((e) => `- ${e.id} ${e.status}${fmtDims(e.dims)}`),
-    ...m.regions.map((r) => `- region ${r.id} (${r.role}) ${fmtGeometry(r.geometry)}${r.patterns.length ? ` patterns ${r.patterns.join(', ')}` : ''}${r.label ? `: ${r.label}` : ''}`),
-  ];
-  return lines.filter(Boolean).join('\n');
-}
-
-/** Text appended to the rater's first message. Empty when nothing was retrieved. */
-export function manualContext(ranked: { binding?: ManualLabel; examples: ManualLabel[] }): string {
-  if (!ranked.binding && !ranked.examples.length) return '';
-  const lines = [
-    '# Curator manual labels',
-    'A person coded these by hand against the codebook. Where a manual label conflicts with your own judgment, follow the manual label. The manual label on the site you are coding takes precedence over every model label for that site.',
-  ];
-  if (ranked.binding) {
-    lines.push('', '## This site (binding)', fmtLabel(ranked.binding));
+  const o = raw as Record<string, unknown>;
+  const text = typeof o.text === 'string' ? o.text.trim() : '';
+  if (!text) return undefined;
+  if (o.source !== 'authored' && o.source !== 'inferred') {
+    errors.push(`${where}: reasoning.source must be authored or inferred`);
+    return undefined;
   }
-  for (const ex of ranked.examples) {
-    lines.push('', `## ${ex.title || ex.site}`, ex.url, fmtLabel(ex));
-  }
-  return lines.join('\n');
+  return { text, source: o.source };
 }
