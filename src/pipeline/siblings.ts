@@ -4,13 +4,14 @@ import type { BBox, Label, LabelPattern, LabelRegion } from './label.ts';
 interface RectGeometry { kind?: string; x?: number; y?: number; width?: number; height?: number }
 
 export function expandRepeatedInstances(label: Label, elements: IndexedElement[]): Label {
+  const shot = label.site.screenshot;
   return {
     ...label,
-    patterns: label.patterns.map((p) => p.status === 'absent' ? p : expandPattern(p, elements, label.regions)),
+    patterns: label.patterns.map((p) => p.status === 'absent' ? p : expandPattern(p, elements, label.regions, shot)),
   };
 }
 
-function expandPattern(p: LabelPattern, elements: IndexedElement[], regions: LabelRegion[]): LabelPattern {
+function expandPattern(p: LabelPattern, elements: IndexedElement[], regions: LabelRegion[], shot: { width: number; height: number }): LabelPattern {
   const evidence = [...p.evidence];
   const boxes = () => evidence.map(rectOf).filter((b): b is BBox => !!b);
   const seeds: IndexedElement[] = [];
@@ -21,9 +22,10 @@ function expandPattern(p: LabelPattern, elements: IndexedElement[], regions: Lab
     if (el) seeds.push(el);
   }
   const add = (el: IndexedElement) => {
-    if (covered(el, boxes())) return;
-    const region = regionFor(el.bbox, regions);
-    evidence.push({ bbox: { ...el.bbox }, ...(region ? { region } : {}) });
+    const framed = frameOf(el.bbox, shot);
+    if (!framed || covered(el, boxes())) return;
+    const region = regionFor(framed, regions);
+    evidence.push({ bbox: framed, ...(region ? { region } : {}) });
   };
   const used = new Set<string>();
   for (const seed of seeds) {
@@ -35,7 +37,7 @@ function expandPattern(p: LabelPattern, elements: IndexedElement[], regions: Lab
   }
   for (const ev of [...evidence]) {
     const box = rectOf(ev);
-    if (!box) continue;
+    if (!box || bestElement(box, elements)) continue;
     for (const e of childGroup(box, elements)) add(e);
   }
   return evidence.length === p.evidence.length ? p : { ...p, evidence };
@@ -55,6 +57,16 @@ function rectOf(ev: { bbox?: BBox; geometry?: RectGeometry }): BBox | null {
 }
 
 function area(b: BBox) { return Math.max(0, b.width) * Math.max(0, b.height); }
+
+function frameOf(b: BBox, shot: { width: number; height: number }): BBox | null {
+  const x = Math.max(0, b.x);
+  const y = Math.max(0, b.y);
+  const width = Math.min(shot.width, b.x + b.width) - x;
+  const height = Math.min(shot.height, b.y + b.height) - y;
+  if (width <= 1 || height <= 1) return null;
+  if (width * height < area(b) * 0.45) return null;
+  return { x, y, width, height };
+}
 
 function inter(a: BBox, b: BBox) {
   const w = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x));
@@ -81,7 +93,8 @@ function near(a: IndexedElement, b: IndexedElement) {
   const hr = ratio(a.bbox.height, b.bbox.height);
   const row = Math.abs(a.bbox.y - b.bbox.y) < Math.max(14, Math.min(a.bbox.height, b.bbox.height) * 0.45)
     && dx < Math.max(a.bbox.width, b.bbox.width) * 1.6
-    && wr >= 0.75 && hr >= 0.75;
+    && hr >= 0.75
+    && (wr >= 0.75 || (a.kind === 'control' && wr >= 0.35));
   const stacked = wr >= 0.9
     && Math.abs(a.bbox.x - b.bbox.x) < 16
     && dy < 80

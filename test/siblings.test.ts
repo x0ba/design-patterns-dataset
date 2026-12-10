@@ -83,6 +83,41 @@ test('a horizontal nav item is copied across the row', () => {
   for (const n of items) assert.ok(boxes(after).some((b) => b.x === n.bbox.x && b.y === n.bbox.y));
 });
 
+test('parts inside one card stay unlabeled, and nav links of different widths are copied', () => {
+  const cardEl = el('card', 40, 100, 200, 160);
+  const rows = [0, 1, 2, 3].map((i) => el(`row${i}`, 56, 112 + i * 36, 168, 28, { depth: 6 }));
+  const sibling = el('card2', 280, 100, 200, 160);
+  const boxed = label([card([{ bbox: { ...cardEl.bbox } }])]);
+  const cardsOnly = expandRepeatedInstances(boxed, [cardEl, sibling, ...rows]);
+  assert.equal(boxes(cardsOnly).length, 2);
+  assert.ok(boxes(cardsOnly).every((b) => b.height === 160));
+
+  const links = [
+    el('shop', 20, 16, 40, 36, { tag: 'a', kind: 'control', depth: 3 }),
+    el('journal', 70, 16, 100, 36, { tag: 'a', kind: 'control', depth: 3 }),
+    el('about', 180, 16, 60, 36, { tag: 'a', kind: 'control', depth: 3 }),
+  ];
+  const nav = expandRepeatedInstances(label([card([{ bbox: { ...links[0].bbox } }])]), links);
+  assert.equal(boxes(nav).length, links.length);
+});
+
+test('a sibling past the screenshot does not drop the boxes that fit', () => {
+  const fit = [el('c0', 10, 20, 80, 50), el('c1', 110, 20, 80, 50)];
+  const clipped = el('c2', 210, 20, 80, 50);
+  const gone = el('c3', 400, 20, 80, 50);
+  const before = label([card([{ bbox: { ...fit[0].bbox }, region: 'grid' }])], [
+    { id: 'grid', role: 'product-grid', label: 'Products', bbox: { x: 0, y: 0, width: 250, height: 80 }, patterns: ['card'] },
+  ]);
+  before.site.screenshot = { ...before.site.screenshot, width: 250, height: 200 };
+  const after = expandRepeatedInstances(before, [...fit, clipped, gone]);
+  const got = boxes(after);
+  assert.equal(got.length, 3);
+  assert.ok(got.some((b) => b.x === 210 && b.width === 40 && b.height === 50));
+  assert.ok(!got.some((b) => b.x === 400));
+  assert.deepEqual(validateLabel(after, codebook).errors, []);
+  assert.equal(boxes(expandRepeatedInstances(after, [...fit, clipped, gone])).length, 3);
+});
+
 test('polygon evidence is left in place and a rect geometry seeds the same expansion', () => {
   const cards = [0, 1, 2, 3].map((i) => el(`c${i}`, 40 + i * 220, 100, 200, 160));
   const polygon = label([card([{ geometry: { kind: 'polygon', points: [{ x: 1, y: 1 }, { x: 2, y: 1 }, { x: 1, y: 2 }] } } as Label['patterns'][number]['evidence'][number]])]);
