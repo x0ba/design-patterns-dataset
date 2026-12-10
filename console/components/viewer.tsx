@@ -169,7 +169,7 @@ export function Viewer({ d, levels }: { d: SiteDetail; levels: Record<string, st
           </div>
           <div className="shot" ref={shot} data-tags={show.includes('tags') || undefined} data-live-hold onPointerMove={onMove} onPointerLeave={() => { setHot(null); setTip(null); }}>
             <img src={d.screenshot} width={W} height={H} alt={`Full-page screenshot of ${d.meta.title || d.slug}`} />
-            {v?.regions.some((r) => r.points?.length) ? (
+            {show.includes('regions') && v?.regions.some((r) => r.points?.length) ? (
               <svg className="poly" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
                 {v.regions.filter((r) => r.points?.length).map((r) => <polygon key={r.id} points={r.points!.map((p) => `${p.x},${p.y}`).join(' ')} data-hot={hot === `r:${r.id}` || undefined} />)}
               </svg>

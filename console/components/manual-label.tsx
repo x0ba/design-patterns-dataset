@@ -314,6 +314,7 @@ export function ManualLabelEditor({
                   <select aria-label={`Status for ${entry.id}`} value={entry.status} onChange={(e) => {
                     const status = e.target.value as ManualEntry['status'];
                     setEntries((es) => es.map((x) => x.id === entry.id ? { ...x, status, dims: status === 'absent' ? {} : x.dims } : x));
+                    if (status === 'absent') setRegions((rs) => rs.map((r) => ({ ...r, patterns: r.patterns.filter((p) => p !== entry.id) })));
                   }}>
                     <option value="present">present</option>
                     <option value="uncertain">uncertain</option>
