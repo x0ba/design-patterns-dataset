@@ -8,10 +8,11 @@ import { P } from '../../src/paths.ts';
 import { readJson, readSiteList, type SiteSpec, type SiteStatus, type SiteState, type RaterState } from '../../src/pipeline/sites.ts';
 import type { BBox, Label, RegionGeometry } from '../../src/pipeline/label.ts';
 import { geometryBounds, parseRegionGeometry, regionGeometry } from '../../src/pipeline/geometry.ts';
+import { readManual, type ManualLabel } from '../../src/pipeline/manual.ts';
 import type { PatternEntry } from '../../src/codebook/types.ts';
 import { suppressPath } from './live.ts';
 
-export type { BBox, Label, PatternEntry, RegionGeometry, SiteState, RaterState };
+export type { BBox, Label, ManualLabel, PatternEntry, RegionGeometry, SiteState, RaterState };
 
 const HYDRATE_TTL_MS = 60_000;
 
@@ -248,6 +249,7 @@ export interface SiteDetail {
   status: SiteStatus | null;
   meta: any;
   labels: Record<string, Label>;
+  manual: ManualLabel | null;
   manualRegions: ManualRegionView[];
   agreement: Agreement | null;
   consensus: Consensus | null;
@@ -297,6 +299,7 @@ export async function siteDetail(batch: string, slug: string): Promise<SiteDetai
     status: readJson<SiteStatus>(path.join(dir, 'status.json')) ?? null,
     meta: readJson(path.join(dir, 'capture', 'meta.json')) ?? null,
     labels,
+    manual: readManual(batch, slug) ?? null,
     manualRegions: readManualRegions(path.join(dir, 'manual.json')),
     agreement: readJson<Agreement>(path.join(dir, 'agreement.json')) ?? null,
     consensus: readJson<Consensus>(path.join(dir, 'consensus.json')) ?? null,

@@ -69,7 +69,10 @@
           "label": { "type": "string", "description": "One-line description of what is in it." },
           "geometry": { "$ref": "#/$defs/regionGeometry", "description": "The region shape. Same union as a manual label. Omit this and send bbox for an older rectangle-only label." },
           "bbox": { "$ref": "#/$defs/bbox", "description": "Legacy rectangle. Readers treat it as geometry kind rect. New labels use geometry." },
-          "patterns": { "type": "array", "items": { "type": "string" }, "description": "Codebook ids that appear inside this region. Every id must also be in `patterns` with status present or uncertain." }
+          "patterns": { "type": "array", "items": { "type": "string" }, "description": "Codebook ids that appear inside this region. Every id must also be in `patterns` with status present or uncertain." },
+          "layout": { "type": "string", "description": "How this area is arranged. Page-level arrangement stays on structure.layout." },
+          "purpose": { "type": "string", "description": "What this area is used for, in the product's terms." },
+          "reasoning": { "$ref": "#/$defs/reasoning" }
         }
       }
     },
@@ -188,6 +191,16 @@
     "size": {
       "type": "object", "additionalProperties": false, "required": ["width", "height"],
       "properties": { "width": { "type": "integer" }, "height": { "type": "integer" } }
+    },
+    "reasoning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "source"],
+      "description": "Why the region was coded this way. inferred means a model wrote it from the drawing and a person can correct it. authored means a person or a rater wrote it.",
+      "properties": {
+        "text": { "type": "string", "minLength": 1 },
+        "source": { "enum": ["authored", "inferred"] }
+      }
     },
     "bbox": {
       "type": "object", "additionalProperties": false, "required": ["x", "y", "width", "height"],

@@ -37,6 +37,19 @@ function placedRegions(regions: { id: string; role?: string; label?: string; bbo
 const DEFAULT_SHOW = 'regions,patterns';
 
 function viewOf(d: SiteDetail, source: string): View | null {
+  if (source === 'manual' && d.manual) {
+    const m = d.manual;
+    return {
+      regions: placedRegions(m.regions),
+      patterns: m.entries.filter((e) => e.status !== 'absent').map((e) => ({ id: e.id, status: e.status, confidence: 1, dims: e.dims, evidence: [] })),
+      aesthetics: {},
+      structure: {},
+      consensus: false,
+    };
+  }
+  if (source === 'manual' && d.manualRegions.length) {
+    return { regions: placedRegions(d.manualRegions), patterns: [], aesthetics: {}, structure: {}, consensus: false };
+  }
   if (source === 'consensus' && d.consensus) {
     const c = d.consensus;
     const ref = Object.values(d.labels)[0];
@@ -55,14 +68,12 @@ function viewOf(d: SiteDetail, source: string): View | null {
 
 export function Viewer({ d, levels }: { d: SiteDetail; levels: Record<string, string> }) {
   const params = useSearchParams();
-  const sources = [...(d.consensus ? ['consensus'] : []), ...Object.keys(d.labels), ...(d.manualRegions.length ? ['manual'] : [])];
+  const sources = [...(d.manual || d.manualRegions.length ? ['manual'] : []), ...(d.consensus ? ['consensus'] : []), ...Object.keys(d.labels)];
   const [src, setSrc] = useUrlState('source', params.get('source') ?? '');
   const source = sources.includes(src) ? src : sources[0];
   const [showParam, setShowParam] = useUrlState('show', params.get('show') ?? '');
   const show = (showParam || DEFAULT_SHOW).split(',').filter((x) => x && x !== 'none');
-  const v = source === 'manual'
-    ? { regions: placedRegions(d.manualRegions), patterns: [], aesthetics: {}, structure: {}, consensus: false }
-    : source ? viewOf(d, source) : null;
+  const v = source ? viewOf(d, source) : null;
 
   const W: number = d.meta?.screenshot?.width ?? 1;
   const H: number = d.meta?.screenshot?.height ?? 1;
@@ -213,7 +224,7 @@ export function Viewer({ d, levels }: { d: SiteDetail; levels: Record<string, st
             <>
               <p className="small muted side-note">
                 {source === 'manual'
-                  ? <>Manual label. Each region is a rect or a polygon on <span className="mono">geometry</span>.</>
+                  ? <>Hand label{d.manual ? ` by ${d.manual.author}` : ''}. It teaches the labeling guide. The model vote stays the consensus. Each region is a rect or a polygon.</>
                   : v.consensus
                   ? <>Majority vote across raters. Region shapes come from <span className="mono">{Object.keys(d.labels)[0] ?? 'no rater'}</span>.</>
                   : <>

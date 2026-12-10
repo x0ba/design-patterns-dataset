@@ -23,6 +23,7 @@ export function modelLabelSchema(): any {
   };
   const props = s.properties;
   const site = props.site;
+  props.regions.items.required = [...props.regions.items.required, 'layout', 'purpose'];
   const out = {
     type: 'object',
     additionalProperties: false,
@@ -45,7 +46,7 @@ export function modelLabelSchema(): any {
   return inline(out);
 }
 
-export function systemPrompt(codebook: CodebookBundle): string {
+export function systemPrompt(codebook: CodebookBundle, guide = ''): string {
   const index = codebook.entries
     .filter((e) => !e.deprecated)
     .map((e) => `${e.id} | ${e.level}${e.parent ? `/${e.parent}` : ''} | ${e.name}: ${truncate(e.definition, 110)}`)
@@ -62,7 +63,7 @@ The site was captured once, before any rater started: a full-page screenshot (14
 4. For each pattern, set dims: for every sub-dimension you can observe, the value id(s) that match what this page does. Skip sub-dimensions you cannot observe; do not guess. If you code several instances of one pattern (e.g. many cards), code the dominant instance and note exceptions in evidence notes.
 5. Check uncertain behavior on the live page when it changes a code (does that tab strip switch content? does the carousel advance?).
 6. Draw your regions over the screenshot (view_screenshot with boxes, and points when the region is a polygon) to confirm they are right, run validate_label, fix every error, then submit_label.
-
+${guide.trim() ? `\n${guide.trim()}\n` : ''}
 # Codes
 - status: "present" = clearly on the page. "uncertain" = some evidence but it could be a different pattern or could not be verified. "absent" = you checked a plausible candidate and it is not there (list absent only for patterns you seriously considered; everything you do not list is treated as absent).
 - confidence (0-1) is your confidence that the status is right. Calibrate: 0.9+ unmistakable, 0.7-0.9 clear but some judgment, 0.5-0.7 genuinely unsure. Below ${LOW_CONFIDENCE} you must give a rationale saying what could not be verified.
@@ -70,6 +71,9 @@ The site was captured once, before any rater started: a full-page screenshot (14
 - geometry, on a region and on evidence, is the shape. A rectangle is { "kind": "rect", "x", "y", "width", "height" }. A region that is not an axis-aligned box is { "kind": "polygon", "points": [{ "x", "y" }, ...] } with at least 3 points. Do not repeat the first point. The ring closes from the last point to the first. Use a polygon for a slanted, rounded, or irregular outline. bbox is the older rectangle form. A label that only has bbox still validates. Send geometry for anything you draw.
 - dims: keys are sub-dimension ids from get_patterns; values are value ids (a list for multi-select sub-dimensions). Only codebook values. If the page shows a variation no value describes, add it to that pattern's "novel" list and file it with propose_codebook_change (kind "new-values"). If the page shows a UI pattern the codebook has no entry for, file a proposal (kind "new-entry") and mention it in notes — do not invent ids in the label.
 - regions[].patterns lists the codebook ids present (or uncertain) inside that region.
+- regions[].layout says how that area is arranged. Page-level arrangement stays on structure.layout.
+- regions[].purpose says what that area is used for, in the product's terms.
+- regions[].reasoning is optional. When you write it, set source to authored and say the judgment, not a restatement of the box.
 
 # Structure and aesthetics
 - density: sparse (few elements, lots of air, one idea per screen) | medium | dense (many controls/items per screen, data-heavy).

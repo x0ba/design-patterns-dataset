@@ -23,7 +23,19 @@ export interface LabelPattern {
   novel?: { subdimension: string; description: string; proposedValueId?: string }[];
 }
 
-export interface LabelRegion { id: string; role: string; label: string; bbox?: BBox; geometry?: RegionGeometry; patterns: string[] }
+export interface RegionReasoning { text: string; source: 'authored' | 'inferred' }
+
+export interface LabelRegion {
+  id: string;
+  role: string;
+  label: string;
+  bbox?: BBox;
+  geometry?: RegionGeometry;
+  patterns: string[];
+  layout?: string;
+  purpose?: string;
+  reasoning?: RegionReasoning;
+}
 
 export interface Label {
   schemaVersion: '1.0.0';

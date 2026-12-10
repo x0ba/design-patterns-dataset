@@ -138,6 +138,8 @@ Keys are repo-relative. These are not keys: `dataset/.control/`, `sites/`, `repo
 | Job records | `dataset/.control/state.json` | none. Jobs stay on this machine. |
 | Job logs | `dataset/.control/logs/<job-id>.log` | none |
 | Batch captures, labels, agreement | `dataset/<batch>/` | published after `label` or `irr`. Hydrated before those steps. |
+| Hand labels for one site | `dataset/<batch>/sites/<slug>/manual.json` | that key, written when the hand label is saved |
+| Labeling guide | `dataset/labeling-guide.json` | that key, written when the guide is saved |
 | Generated apps | `generated/<batch>/<slug>/` | `generated/<batch>/` after `generate` |
 | Briefs written by the briefs step | `briefs/<batch>.yaml` | that file after `briefs` |
 | Site lists written by generate or prepare | `sites/<batch>.yaml` | none |
