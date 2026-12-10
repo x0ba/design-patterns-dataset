@@ -35,4 +35,4 @@ Preconditions:
 - Clicking `Start` in `b` while `a`'s run is active attaches to that run. This recipe forbids that click.
 - `b` must already be `Live` before `a` clicks `Start`. Loading `b` only after the run finished is a snapshot on connect, not this recipe.
 - Wait for `Live` with `--text Live`. `--name Live` does not match.
-- Output paths are only in the Storage section of `../SKILL.md`. An R2 migration in flight will change them.
+- Both browsers share the job records in the local control directory named in Storage. Do not delete bucket objects.

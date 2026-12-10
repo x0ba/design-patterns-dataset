@@ -36,4 +36,4 @@ Preconditions:
 - `Stop` is absent for `Done`, `Failed`, and `Cancelled`. Validate codebook and Site variety usually finish first. That is not a cancel.
 - Capture-only still fetches the four sites in `sites/dry-run.yaml`. The checkbox does not skip the network.
 - A missing codebook build fails the label step before capture. Build it with the real build script first.
-- Output paths are only in the Storage section of `../SKILL.md`. An R2 migration in flight will change them.
+- Job records stay in the local control directory named in Storage. Cancelling a run does not delete bucket objects.

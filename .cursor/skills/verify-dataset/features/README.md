@@ -16,7 +16,8 @@ Inventory of user-facing surfaces, then the feature files. Procedures are in `..
 - The `Step` list is empty until the catalog request finishes.
 - The newest run is the first row whose name contains that step id.
 - The row says `Done`. The job record says `succeeded`.
-- Screenshot files in this checkout are Git LFS pointers until `git lfs pull`. The site page then shows `Screenshot Not Pulled`. That is the observable state. Do not treat it as a missing page.
+- Screenshot files in this checkout are Git LFS pointers until `git lfs pull`. With the store off, the site page shows `Screenshot Not Pulled`. With the store configured, the page reads the bitmap from the bucket. Assert the state Storage describes. Do not treat either as a missing page.
+- When the store is configured, the first Progress, Codebook, or Proposals navigation downloads JSON and YAML into the working copy. Pass `--timeout 180000` on that first `goto`.
 
 ## Proof and skip reporting
 
