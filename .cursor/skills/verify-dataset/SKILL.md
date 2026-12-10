@@ -112,6 +112,7 @@ Pipeline outputs live here. This is the only list of those paths. An R2 migratio
 | Job records | `dataset/.control/state.json` |
 | Job logs | `dataset/.control/logs/<job-id>.log` |
 | Batch captures, labels, agreement | `dataset/<batch>/` |
+| Hand labels for one site | `dataset/<batch>/sites/<slug>/manual.json` |
 | Generated apps | `generated/<batch>/<slug>/` |
 | Briefs written by the briefs step | `briefs/<batch>.yaml` |
 | Site lists written by generate or prepare | `sites/<batch>.yaml` |

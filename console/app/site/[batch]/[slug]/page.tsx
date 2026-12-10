@@ -1,9 +1,11 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { ManualLabelEditor } from '@/components/manual-label';
 import { Stats, type StatProps } from '@/components/stats';
 import { AgreementPanel, Viewer } from '@/components/viewer';
 import { codebookBundle, siteDetail } from '@/lib/data';
+import { editorCatalog, loadEditorTargets } from '@/lib/manual';
 import { band, BAND_LABEL, enc, fmt, plural, repoHref, STATE_LABEL } from '@/lib/format';
 
 async function load(params: PageProps<'/site/[batch]/[slug]'>['params']) {
@@ -71,6 +73,15 @@ export default async function SitePage({ params }: PageProps<'/site/[batch]/[slu
       </header>
       <Stats items={stats} label="Site summary" />
       <Viewer d={d} levels={levels} />
+      <ManualLabelEditor
+        batch={d.batch}
+        slug={d.slug}
+        catalog={editorCatalog()}
+        saved={d.manual}
+        elements={await loadEditorTargets(d.batch, d.slug)}
+        screenshot={d.screenshot}
+        frame={d.meta?.screenshot?.width ? { width: d.meta.screenshot.width, height: d.meta.screenshot.height } : null}
+      />
       <AgreementPanel d={d} />
     </>
   );

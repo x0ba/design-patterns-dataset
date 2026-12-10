@@ -6,13 +6,14 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useMemo, useRef, useState } from 'react';
 import type { BBox, Evidence, Label, SiteDetail } from '@/lib/data';
+import { geometryBounds, type Point } from '../../src/pipeline/geometry.ts';
 import { codebookHref, dimText, fmt, plural } from '@/lib/format';
 import { useUrlState } from '@/lib/use-url-state';
 import { DimList } from './dim-list';
 import { Score } from './score';
 
 interface ViewPattern { id: string; status: string; confidence: number; support?: number; raters?: number; dims?: Record<string, string | string[]>; ties?: string[]; rationale?: string; evidence: Evidence[] }
-interface ViewRegion { id: string; role?: string; label?: string; bbox: BBox; patterns: string[] }
+interface ViewRegion { id: string; role?: string; label?: string; bbox: BBox; patterns: string[]; points?: Point[] }
 interface View {
   regions: ViewRegion[];
   patterns: ViewPattern[];
@@ -27,6 +28,19 @@ interface Box { k: string; kind: 'r' | 'p'; id: string; i: number; bbox: BBox }
 const DEFAULT_SHOW = 'regions,patterns';
 
 function viewOf(d: SiteDetail, source: string): View | null {
+  if (source === 'manual' && d.manual) {
+    const m = d.manual;
+    return {
+      regions: m.regions.map((r) => {
+        const box = geometryBounds(r.geometry);
+        return { id: r.id, role: r.role, label: r.label, bbox: box, patterns: r.patterns, ...(r.geometry.kind === 'polygon' ? { points: r.geometry.points } : {}) };
+      }),
+      patterns: m.entries.filter((e) => e.status !== 'absent').map((e) => ({ id: e.id, status: e.status, confidence: 1, dims: e.dims, evidence: [] })),
+      aesthetics: {},
+      structure: {},
+      consensus: false,
+    };
+  }
   if (source === 'consensus' && d.consensus) {
     const c = d.consensus;
     const ref = Object.values(d.labels)[0];
@@ -45,7 +59,7 @@ function viewOf(d: SiteDetail, source: string): View | null {
 
 export function Viewer({ d, levels }: { d: SiteDetail; levels: Record<string, string> }) {
   const params = useSearchParams();
-  const sources = [...(d.consensus ? ['consensus'] : []), ...Object.keys(d.labels)];
+  const sources = [...(d.manual ? ['manual'] : []), ...(d.consensus ? ['consensus'] : []), ...Object.keys(d.labels)];
   const [src, setSrc] = useUrlState('source', params.get('source') ?? '');
   const source = sources.includes(src) ? src : sources[0];
   const [showParam, setShowParam] = useUrlState('show', params.get('show') ?? '');
@@ -61,7 +75,7 @@ export function Viewer({ d, levels }: { d: SiteDetail; levels: Record<string, st
   const boxes = useMemo(() => {
     const out: Box[] = [];
     if (!v) return out;
-    if (show.includes('regions')) for (const r of v.regions) out.push({ k: `r:${r.id}`, kind: 'r', id: r.id, i: 0, bbox: r.bbox });
+    if (show.includes('regions')) for (const r of v.regions) if (!r.points) out.push({ k: `r:${r.id}`, kind: 'r', id: r.id, i: 0, bbox: r.bbox });
     if (show.includes('patterns')) {
       for (const p of v.patterns) {
         if (p.status === 'absent') continue;
@@ -137,7 +151,7 @@ export function Viewer({ d, levels }: { d: SiteDetail; levels: Record<string, st
             {sources.length ? (
               <SegmentedControl className="segmented" aria-label="Label source" value={source} onValueChange={(x) => x && setSrc(x === sources[0] ? '' : x)}>
                 <SegmentedControlIndicator className="segmented-indicator" />
-                {sources.map((s) => <SegmentedControlItem key={s} value={s} className="segmented-item">{s === 'consensus' ? 'Consensus' : s}</SegmentedControlItem>)}
+                {sources.map((s) => <SegmentedControlItem key={s} value={s} className="segmented-item">{s === 'consensus' ? 'Consensus' : s === 'manual' ? 'Manual' : s}</SegmentedControlItem>)}
               </SegmentedControl>
             ) : <span className="muted">No labels yet</span>}
             <span className="spacer" />
@@ -155,6 +169,11 @@ export function Viewer({ d, levels }: { d: SiteDetail; levels: Record<string, st
           </div>
           <div className="shot" ref={shot} data-tags={show.includes('tags') || undefined} data-live-hold onPointerMove={onMove} onPointerLeave={() => { setHot(null); setTip(null); }}>
             <img src={d.screenshot} width={W} height={H} alt={`Full-page screenshot of ${d.meta.title || d.slug}`} />
+            {v?.regions.some((r) => r.points?.length) ? (
+              <svg className="poly" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
+                {v.regions.filter((r) => r.points?.length).map((r) => <polygon key={r.id} points={r.points!.map((p) => `${p.x},${p.y}`).join(' ')} data-hot={hot === `r:${r.id}` || undefined} />)}
+              </svg>
+            ) : null}
             <div className="overlay" aria-hidden="true">
               {boxes.map((b) => (
                 <div key={`${b.k}/${b.i}`} className="bx" data-kind={b.kind} data-k={b.k} data-hot={hot === b.k || undefined} data-dim={(hot && hot !== b.k) || undefined} style={pct(b.bbox)}>
@@ -169,7 +188,9 @@ export function Viewer({ d, levels }: { d: SiteDetail; levels: Record<string, st
           {!v ? <p className="muted">No label from this source.</p> : (
             <>
               <p className="small muted side-note">
-                {v.consensus
+                {source === 'manual'
+                  ? <>Hand label{d.manual ? ` by ${d.manual.author}` : ''}. It overrides model codes on the patterns it sets.</>
+                  : v.consensus
                   ? <>Majority vote across raters. Region boxes come from <span className="mono">{Object.keys(d.labels)[0] ?? 'no rater'}</span>.</>
                   : <>
                       {v.label?.model?.name}

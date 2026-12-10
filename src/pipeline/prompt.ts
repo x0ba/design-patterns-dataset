@@ -90,6 +90,8 @@ export function firstMessage(opts: {
   elements: IndexedElement[];
   a11yLines: number;
   siteNote?: string;
+  /** Curator manual labels retrieved for this site. Omitted when there are none. */
+  manual?: string;
 }): string {
   const { meta, styles } = opts;
   const landmarks = opts.elements
@@ -115,7 +117,7 @@ Style summary (computed, whole page):
 - ${(styles.shadowedShare * 100).toFixed(1)}% of boxes have shadows, ${(styles.borderedShare * 100).toFixed(1)}% have borders; ${styles.gradientBackgrounds} gradient and ${styles.imageBackgrounds} image backgrounds
 
 Landmarks and top headings:
-${landmarks.join('\n') || '(none indexed)'}`;
+${landmarks.join('\n') || '(none indexed)'}${opts.manual ? `\n\n${opts.manual}` : ''}`;
 }
 
 export const NUDGE = 'You have not submitted a label yet. Continue the work, then call validate_label and submit_label with the complete label. Do not end your turn without calling a tool.';

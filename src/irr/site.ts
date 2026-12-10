@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Label, LabelPattern, Status } from '../pipeline/label.ts';
+import { readManual, type ManualLabel } from '../pipeline/manual.ts';
 import { labelsDir, readJson, siteDir, writeJson } from '../pipeline/sites.ts';
 import { FIELDS, patternUnion } from './fields.ts';
 import { krippendorffAlpha } from './krippendorff.ts';
@@ -92,6 +93,8 @@ export interface ConsensusPattern extends Omit<LabelPattern, 'evidence' | 'ratio
   raters: number;
   evidence: (LabelPattern['evidence'][number] & { rater: string })[];
   ties?: string[];
+  /** Set when a manual label replaced the model vote for this pattern. */
+  authority?: 'manual';
 }
 
 export function consensusLabel(labels: (Label | undefined)[], raterIds: string[]) {
@@ -151,6 +154,56 @@ export function consensusLabel(labels: (Label | undefined)[], raterIds: string[]
   };
 }
 
+const EMPTY_VOTE = { value: null, support: 0 };
+
+type Consensus = NonNullable<ReturnType<typeof consensusLabel>>;
+export type AppliedConsensus = Consensus & { manual?: true; manualAuthor?: string };
+
+/** Manual codes replace the model vote for the same pattern id. Agreement stays model-only. */
+export function applyManual(consensus: ReturnType<typeof consensusLabel>, manual: ManualLabel | undefined): AppliedConsensus | undefined {
+  if (!manual) return consensus;
+  const base = consensus ?? {
+    site: {
+      slug: manual.site, url: manual.url, finalUrl: manual.url, status: null, title: manual.title,
+      capturedAt: manual.labeledAt, viewport: manual.frame,
+      screenshot: { ref: '', width: manual.frame.width, height: manual.frame.height },
+      userAgent: '', domain: manual.domain || 'other',
+    },
+    codebookVersion: manual.codebookVersion,
+    batch: manual.batch,
+    raters: [] as string[],
+    domain: { value: manual.domain || null, support: manual.domain ? 1 : 0 },
+    structure: { density: EMPTY_VOTE, layout: {} as Record<string, string> },
+    aesthetics: {
+      shape: EMPTY_VOTE, elevation: EMPTY_VOTE, borders: EMPTY_VOTE,
+      iconStyle: EMPTY_VOTE, whitespace: EMPTY_VOTE, backgroundTreatment: EMPTY_VOTE,
+    },
+    patterns: [] as ConsensusPattern[],
+    note: 'No model labels.',
+    computedAt: manual.labeledAt,
+  };
+  const patterns = base.patterns.map((p) => ({ ...p }));
+  for (const e of manual.entries) {
+    const dims = e.status === 'absent' ? {} : e.dims;
+    const i = patterns.findIndex((p) => p.id === e.id);
+    if (i < 0) {
+      if (e.status === 'absent') continue;
+      patterns.push({ id: e.id, status: e.status, confidence: 1, dims, support: 0, raters: base.raters.length, evidence: [], authority: 'manual' });
+      continue;
+    }
+    const { ties: _ties, ...prev } = patterns[i];
+    patterns[i] = { ...prev, status: e.status, dims, confidence: 1, authority: 'manual' };
+  }
+  return {
+    ...base,
+    patterns,
+    manual: true as const,
+    manualAuthor: manual.author,
+    note: `${base.note} Manual label by ${manual.author} takes precedence on the patterns it codes.`,
+    computedAt: new Date().toISOString(),
+  };
+}
+
 /** Recompute and write agreement.json + consensus.json for one site. */
 export function scoreSite(batch: string, slug: string, raterIds: string[]): SiteAgreement | undefined {
   const labels = loadSiteLabels(batch, slug, raterIds);
@@ -158,7 +211,7 @@ export function scoreSite(batch: string, slug: string, raterIds: string[]): Site
   const agreement = siteAgreement(labels, raterIds);
   if (agreement) writeJson(path.join(dir, 'agreement.json'), agreement);
   else fs.rmSync(path.join(dir, 'agreement.json'), { force: true });
-  const consensus = consensusLabel(labels, raterIds);
+  const consensus = applyManual(consensusLabel(labels, raterIds), readManual(batch, slug));
   if (consensus) writeJson(path.join(dir, 'consensus.json'), consensus);
   return agreement;
 }
