@@ -53,7 +53,9 @@ export async function serveFile(req: Request, root: string, segments: string[]) 
       'content-length': String(got.size),
     };
     if (download) headers['content-disposition'] = `attachment; filename="${filename}"`;
-    const bytes = new Uint8Array(got.body.buffer, got.body.byteOffset, got.body.byteLength);
+    const bytes = got.body.buffer instanceof ArrayBuffer
+      ? new Uint8Array(got.body.buffer, got.body.byteOffset, got.body.byteLength)
+      : new Uint8Array(got.body);
     return new Response(bytes, { headers });
   }
 
