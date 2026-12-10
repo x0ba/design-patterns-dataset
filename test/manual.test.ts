@@ -109,7 +109,7 @@ test('a lasso closes into a polygon and an element lasso keeps the element rect'
   assert.ok((poly?.points.length ?? 0) >= 3);
   const hits = snapElements(
     [{ x: 10, y: 10 }, { x: 200, y: 10 }, { x: 200, y: 200 }, { x: 10, y: 200 }],
-    [{ id: 'e1', tag: 'section', name: 'Board', bbox: { x: 20, y: 20, width: 100, height: 80 } }, { id: 'e2', tag: 'footer', bbox: { x: 0, y: 900, width: 100, height: 40 } }],
+    [{ id: 'e1', bbox: { x: 20, y: 20, width: 100, height: 80 } }, { id: 'e2', bbox: { x: 0, y: 900, width: 100, height: 40 } }],
   );
   assert.deepEqual(hits.map((h) => h.id), ['e1']);
 });

@@ -19,6 +19,9 @@ test('bwrap args: read-only root, writable checkout, hidden credential dirs, own
   assert.ok(args.includes(`--ro-bind /dev/null ${fs.realpathSync(home)}/.netrc`));
   assert.ok(!args.includes('.aws'), 'missing dirs are skipped');
   assert.ok(args.includes('--unshare-net'));
+  const open = bwrapArgs([co], co, home, { network: true }).join(' ');
+  assert.ok(!open.includes('--unshare-net'));
+  assert.ok(open.includes('--unshare-pid'));
 });
 
 test('setupCommands keeps Bash commands in order and trims from the oldest', () => {

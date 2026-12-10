@@ -43,4 +43,4 @@ A missing brief file still exits 1 before dispatch, with stderr `briefs/<batch>.
 - The missing-brief exit is the real first failure on a batch that was only planned with `--plan-only` (that flag does not write the file).
 - There is no `--plan-only` on generate. Do not point the recipe at Validate codebook and call it generate.
 - `CLAUDE_MOCK` unset still spawns `claude` on `PATH`. This recipe is a pass of the harness with the fixture, not a pass of a logged-in model. The real model was not called.
-- Successful output lands in the generated-app and site-list paths in Storage. An R2 migration in flight will change those paths. Update the Storage section of `../SKILL.md`, not this file.
+- Successful output lands in the generated-app and site-list paths in Storage. When the store is configured, `generated/<batch>/` is published and the site list stays local. Do not delete bucket objects.

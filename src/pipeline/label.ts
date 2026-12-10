@@ -1,20 +1,23 @@
 // The site label format (schema/label.schema.json) and its validator: JSON Schema
 // plus the checks a schema cannot express (codebook ids, dimension values,
-// bounding boxes inside the screenshot, region <-> pattern consistency).
+// geometry inside the screenshot, region <-> pattern consistency).
 
 import fs from 'node:fs';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import { P } from '../paths.ts';
 import type { BundleEntry, CodebookBundle } from '../codebook/bundle.ts';
+import { geometryProblems, normalizeStoredGeometry, regionGeometry, type BBox, type RegionGeometry } from './geometry.ts';
 
+export type { BBox, RegionGeometry };
 export type Status = 'present' | 'uncertain' | 'absent';
-export interface BBox { x: number; y: number; width: number; height: number }
+
+export interface LabelEvidence { bbox?: BBox; geometry?: RegionGeometry; region?: string; quote?: string; note?: string }
 
 export interface LabelPattern {
   id: string;
   status: Status;
   confidence: number;
-  evidence: { bbox?: BBox; region?: string; quote?: string; note?: string }[];
+  evidence: LabelEvidence[];
   rationale?: string;
   dims: Record<string, string | string[]>;
   novel?: { subdimension: string; description: string; proposedValueId?: string }[];
@@ -26,7 +29,8 @@ export interface LabelRegion {
   id: string;
   role: string;
   label: string;
-  bbox: BBox;
+  bbox?: BBox;
+  geometry?: RegionGeometry;
   patterns: string[];
   layout?: string;
   purpose?: string;
@@ -92,11 +96,15 @@ function schemaValidator() {
 export interface Issues { errors: string[]; warnings: string[] }
 
 export const LOW_CONFIDENCE = 0.6;
-const BBOX_TOLERANCE = 4; // px
 
 export function validateLabel(label: unknown, codebook: CodebookBundle): Issues {
   const errors: string[] = [];
   const warnings: string[] = [];
+  if (label && typeof label === 'object') {
+    const raw = label as { regions?: { geometry?: unknown }[]; patterns?: { evidence?: { geometry?: unknown }[] }[] };
+    for (const r of raw.regions ?? []) normalizeStoredGeometry(r);
+    for (const p of raw.patterns ?? []) for (const e of p.evidence ?? []) normalizeStoredGeometry(e);
+  }
   const validate = schemaValidator();
   if (!validate(label)) {
     for (const e of (validate.errors ?? []).slice(0, 40)) {
@@ -114,17 +122,19 @@ export function validateLabel(label: unknown, codebook: CodebookBundle): Issues 
   const byId = new Map(codebook.entries.map((e) => [e.id, e]));
   const shot = l.site?.screenshot;
   const regionIds = new Set<string>();
-  const checkBox = (b: BBox | undefined, where: string) => {
-    if (!b || !shot) return;
-    if (b.x + b.width > shot.width + BBOX_TOLERANCE || b.y + b.height > shot.height + BBOX_TOLERANCE) {
-      errors.push(`${where}: bbox ${JSON.stringify(b)} extends past the ${shot.width}x${shot.height} screenshot`);
+  const checkGeometry = (node: { geometry?: RegionGeometry; bbox?: BBox }, where: string) => {
+    const g = regionGeometry(node);
+    if (!g) {
+      errors.push(`${where}: needs geometry or a bbox`);
+      return;
     }
+    for (const problem of geometryProblems(g, shot)) errors.push(`${where}: ${problem}`);
   };
 
   for (const [i, r] of (l.regions ?? []).entries()) {
     if (regionIds.has(r.id)) errors.push(`regions[${i}]: duplicate region id "${r.id}"`);
     regionIds.add(r.id);
-    checkBox(r.bbox, `regions[${i}] (${r.id})`);
+    checkGeometry(r, `regions[${i}] (${r.id})`);
   }
 
   const seen = new Map<string, LabelPattern>();
@@ -140,7 +150,7 @@ export function validateLabel(label: unknown, codebook: CodebookBundle): Issues 
     }
     if (entry.deprecated) warnings.push(`${where}: deprecated; use "${entry.replacedBy}" instead`);
     if (p.status !== 'absent') {
-      if (!p.evidence?.some((e) => e.bbox)) errors.push(`${where}: status ${p.status} needs at least one evidence item with a bbox`);
+      if (!p.evidence?.some((e) => regionGeometry(e))) errors.push(`${where}: status ${p.status} needs at least one evidence item with a bbox or geometry`);
     } else if (p.dims && Object.keys(p.dims).length) {
       warnings.push(`${where}: absent pattern has dims; they will be ignored`);
     }
@@ -148,7 +158,7 @@ export function validateLabel(label: unknown, codebook: CodebookBundle): Issues 
       errors.push(`${where}: confidence ${p.confidence} < ${LOW_CONFIDENCE} requires a rationale explaining what could not be verified`);
     }
     for (const [j, ev] of (p.evidence ?? []).entries()) {
-      checkBox(ev.bbox, `${where}.evidence[${j}]`);
+      if (ev.geometry || ev.bbox) checkGeometry(ev, `${where}.evidence[${j}]`);
       if (ev.region && !regionIds.has(ev.region)) errors.push(`${where}.evidence[${j}]: region "${ev.region}" is not a region id`);
     }
     const subs = new Map(entry.dimensions.flatMap((d) => d.subdimensions).map((s) => [s.id, s]));

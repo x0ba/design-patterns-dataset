@@ -4,14 +4,30 @@ import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   lassoPolygon,
-  rectFromDrag,
   snapElements,
   type Point,
+  type RectGeometry,
   type RegionGeometry,
-  type SnapTarget,
 } from '../../src/pipeline/geometry.ts';
 import type { ReasoningMode } from '../../src/pipeline/guide.ts';
 import type { ManualCatalogEntry, ManualEntry, ManualLabel, ManualRegion } from '../../src/pipeline/manual.ts';
+
+interface EditorTarget {
+  id: string;
+  tag: string;
+  role?: string;
+  name?: string;
+  bbox: { x: number; y: number; width: number; height: number };
+}
+
+function rectFromDrag(a: Point, b: Point): RectGeometry | undefined {
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  const width = Math.abs(a.x - b.x);
+  const height = Math.abs(a.y - b.y);
+  if (width < 4 || height < 4) return undefined;
+  return { kind: 'rect', x, y, width, height };
+}
 
 type Tool = 'rect' | 'polygon' | 'lasso' | 'element';
 
@@ -36,7 +52,7 @@ export function ManualLabelEditor({
   slug: string;
   catalog: ManualCatalogEntry[];
   saved: ManualLabel | null;
-  elements: SnapTarget[];
+  elements: EditorTarget[];
   screenshot: string | null;
   frame: { width: number; height: number } | null;
   reasoning: ReasoningMode;
@@ -98,15 +114,16 @@ export function ManualLabelEditor({
       } else {
         setRegions((rs) => {
           const used = new Set(rs.map((r) => r.id));
-          const added = hits.map((el) => {
-            let id = el.id.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'element';
+          const added = hits.map((hit) => {
+            const el = elements.find((e) => e.id === hit.id);
+            let id = hit.id.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'element';
             if (used.has(id)) id = `${id}-${used.size + 1}`;
             used.add(id);
             return {
               id,
-              role: el.role || el.tag,
-              label: el.name || el.tag,
-              geometry: { kind: 'rect' as const, ...el.bbox },
+              role: el?.role || el?.tag || 'region',
+              label: el?.name || el?.tag || hit.id,
+              geometry: hit.geometry,
               patterns: [],
             };
           });

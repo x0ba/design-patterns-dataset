@@ -36,4 +36,4 @@ Preconditions:
 - `Accept Proposal` edits `codebook/`, bumps `codebook/VERSION`, and appends `codebook/CHANGELOG.md`. `Reject Proposal` rewrites that proposal file. `deprecate` edits the codebook too. This recipe stops at `Cancel`. A run that confirms is not this proof, and it must not be committed with the verification skill.
 - Every open card has its own `Reject` button. Scope the click to the article named `requirements-checklist`. A click that is not scoped hits strict mode and clicks nothing.
 - The filter control is named `Show proposals`. Its options are radio items `Open`, `Accepted`, `Rejected`, and `All`. Going straight to `?status=all` is the same destination.
-- Output paths are only in the Storage section of `../SKILL.md`. An R2 migration in flight will change them. Proposal files and codebook source are both in that section.
+- Proposal files and codebook source are both in the Storage section of `../SKILL.md`. Opening Proposals hydrates proposal YAML when the store is configured. Accepting a proposal edits `codebook/` locally. Do not delete bucket objects.

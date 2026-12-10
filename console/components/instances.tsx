@@ -106,7 +106,7 @@ export function Instances({ entry, kids, instances, defs }: {
               {page.map((i) => (
                 <li key={i.key}>
                   <button type="button" className="inst" aria-pressed={sel === i.key} onClick={() => setSel(sel === i.key ? '' : i.key)} aria-label={`${i.pattern} on ${i.site.title}`}>
-                    <Crop shot={i.site} bbox={i.bbox} />
+                    <Crop shot={i.site} bbox={i.bbox} geometry={i.geometry} />
                     <span className="inst-meta">
                       <span className="inst-head">
                         <span className="mono inst-id">{i.pattern}</span>
@@ -161,7 +161,7 @@ function ElementDetail({ i, def }: { i: Instance; def?: { name: string; level: s
         {i.site.archetype ? <>, generated for <Link href={codebookHref(i.site.archetype)} className="mono">{i.site.archetype}</Link></> : null}
       </p>
       <div className="drawer-shot">
-        <Crop shot={i.site} bbox={b} size="lg">
+        <Crop shot={i.site} bbox={b} geometry={i.geometry} size="lg">
           {hl ? <rect className="crop-hl" x={hl.x} y={hl.y} width={hl.width} height={hl.height} /> : null}
         </Crop>
       </div>

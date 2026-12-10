@@ -1,7 +1,6 @@
 import path from 'node:path';
 import { openStore } from '../../src/data-store/index.ts';
 import { DataStoreConflict } from '../../src/data-store/model.ts';
-import type { SnapTarget } from '../../src/pipeline/geometry.ts';
 import { fillBlankReasoning, readGuide } from '../../src/pipeline/guide.ts';
 import type { IndexedElement } from '../../src/pipeline/capture.ts';
 import {
@@ -35,14 +34,22 @@ export function editorCatalog(): ManualCatalogEntry[] {
   return manualCatalog(book.entries);
 }
 
-export async function loadEditorTargets(batch: string, slug: string): Promise<SnapTarget[]> {
+export interface EditorTarget {
+  id: string;
+  tag: string;
+  role?: string;
+  name?: string;
+  bbox: { x: number; y: number; width: number; height: number };
+}
+
+export async function loadEditorTargets(batch: string, slug: string): Promise<EditorTarget[]> {
   const store = openStore();
   const key = `dataset/${batch}/sites/${slug}/capture/elements.json`;
   if (store) await store.hydrateKey(key, { onWrite: suppressPath }).catch(() => false);
   return editorTargets(batch, slug);
 }
 
-function editorTargets(batch: string, slug: string): SnapTarget[] {
+function editorTargets(batch: string, slug: string): EditorTarget[] {
   const file = path.join(P.dataset, batch, 'sites', slug, 'capture', 'elements.json');
   const all = readJson<IndexedElement[]>(file) ?? [];
   return all

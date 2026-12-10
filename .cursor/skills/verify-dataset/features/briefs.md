@@ -35,4 +35,4 @@ Preconditions:
 - Without `--plan-only` the script calls the brief-writer model (`claude` is not on this VM). Do not drop the flag and call the failure a plan bug.
 - The Collections form cannot set plan-only. Proving the preview from the terminal is the user path that does not write a file.
 - `games` is a domain id in the label schema. An unknown domain exits `2` before a job starts.
-- Output paths are only in the Storage section of `../SKILL.md`. An R2 migration in flight will change where a written brief file would live.
+- A finished briefs step publishes the brief file named in Storage when the store is configured. The site list is not a store key. Do not delete bucket objects.

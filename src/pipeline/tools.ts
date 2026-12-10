@@ -44,7 +44,7 @@ export function toolSpecs(labelModelSchema: object): ToolSpec[] {
   return [
     {
       name: 'view_screenshot',
-      description: 'Show a region of the full-page screenshot (all coordinates are screenshot pixels, origin top-left; width is the viewport width). Use it to scan the page top to bottom and to inspect details. Pass `boxes` to draw labelled rectangles over the crop — use this to check bounding boxes before you submit them.',
+      description: 'Show a region of the full-page screenshot (all coordinates are screenshot pixels, origin top-left; width is the viewport width). Use it to scan the page top to bottom and to inspect details. Pass `boxes` to draw labelled rectangles, or a box with `points` to draw a polygon, over the crop. Use this to check geometry before you submit it.',
       input_schema: {
         type: 'object',
         properties: {
@@ -53,7 +53,18 @@ export function toolSpecs(labelModelSchema: object): ToolSpec[] {
           x: { type: 'number', description: 'Left of the crop. Default 0.' },
           width: { type: 'number', description: 'Crop width. Default full width.' },
           zoom: { type: 'number', description: 'Magnification for small details (0.25–3). Default: fit to ~1568px.' },
-          boxes: { type: 'array', items: { ...bboxSchema, properties: { ...bboxSchema.properties, label: { type: 'string' } } }, description: 'Rectangles to overlay, in screenshot pixels.' },
+          boxes: {
+            type: 'array',
+            items: {
+              ...bboxSchema,
+              properties: {
+                ...bboxSchema.properties,
+                label: { type: 'string' },
+                points: { type: 'array', items: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' } }, required: ['x', 'y'], additionalProperties: false }, description: 'Polygon outline in screenshot pixels. When present, this is drawn instead of the rectangle.' },
+              },
+            },
+            description: 'Rectangles, or polygons when points is set, to overlay in screenshot pixels.',
+          },
         },
         required: ['y'],
         additionalProperties: false,
@@ -251,7 +262,7 @@ export class RaterTools {
     if (!this.viewer) {
       this.viewer = await openPage(this.ctx.browser);
       const html = path.join(this.ctx.captureDir, '_viewer.html');
-      fs.writeFileSync(html, '<!doctype html><meta charset="utf-8"><style>html,body{margin:0;background:#fff}#s{position:absolute;left:0;top:0;transform-origin:0 0}#o{position:absolute;left:0;top:0;transform-origin:0 0}.b{position:absolute;border:2px solid #ff1f8f;box-shadow:0 0 0 1px #fff}.b span{position:absolute;left:-2px;top:-20px;background:#ff1f8f;color:#fff;font:600 12px/18px system-ui;padding:0 4px;white-space:nowrap}</style><img id="s" src="screenshot.png"><div id="o"></div>');
+      fs.writeFileSync(html, '<!doctype html><meta charset="utf-8"><style>html,body{margin:0;background:#fff}#s{position:absolute;left:0;top:0;transform-origin:0 0}#o{position:absolute;left:0;top:0;transform-origin:0 0}.b{position:absolute;border:2px solid #ff1f8f;box-shadow:0 0 0 1px #fff}.b span{position:absolute;left:-2px;top:-20px;background:#ff1f8f;color:#fff;font:600 12px/18px system-ui;padding:0 4px;white-space:nowrap}#o svg{position:absolute;left:0;top:0;overflow:visible}</style><img id="s" src="screenshot.png"><div id="o"></div>');
       await this.viewer.goto(pathToFileURL(path.resolve(html)).href);
       await this.viewer.waitForFunction(() => (document.getElementById('s') as HTMLImageElement).complete);
     }
@@ -263,13 +274,39 @@ export class RaterTools {
       const o = document.getElementById('o')!;
       o.style.transform = t;
       o.innerHTML = '';
+      const svgNS = 'http://www.w3.org/2000/svg';
+      let svg: SVGSVGElement | undefined;
       for (const b of boxes) {
+        if (Array.isArray(b.points) && b.points.length >= 3) {
+          svg ??= document.createElementNS(svgNS, 'svg');
+          const poly = document.createElementNS(svgNS, 'polygon');
+          poly.setAttribute('points', b.points.map((p: { x: number; y: number }) => `${p.x},${p.y}`).join(' '));
+          poly.setAttribute('fill', 'rgba(255,31,143,0.16)');
+          poly.setAttribute('stroke', '#ff1f8f');
+          poly.setAttribute('stroke-width', String(2 / zoom));
+          svg.appendChild(poly);
+          if (b.label) {
+            const d = document.createElement('div');
+            d.className = 'b';
+            const xs = b.points.map((p: { x: number }) => p.x);
+            const ys = b.points.map((p: { y: number }) => p.y);
+            Object.assign(d.style, { left: Math.min(...xs) + 'px', top: Math.min(...ys) + 'px', width: '0', height: '0', border: '0' });
+            const s = document.createElement('span');
+            s.textContent = b.label;
+            s.style.transform = `scale(${1 / zoom})`;
+            s.style.transformOrigin = '0 100%';
+            d.appendChild(s);
+            o.appendChild(d);
+          }
+          continue;
+        }
         const d = document.createElement('div');
         d.className = 'b';
         Object.assign(d.style, { left: b.x + 'px', top: b.y + 'px', width: b.width + 'px', height: b.height + 'px', borderWidth: `${2 / zoom}px` });
         if (b.label) { const s = document.createElement('span'); s.textContent = b.label; s.style.transform = `scale(${1 / zoom})`; s.style.transformOrigin = '0 100%'; d.appendChild(s); }
         o.appendChild(d);
       }
+      if (svg) o.appendChild(svg);
     }, { x, y, zoom, boxes: r.boxes ?? [] });
     const buf = await this.viewer.screenshot({ type: 'jpeg', quality: 82 });
     return {

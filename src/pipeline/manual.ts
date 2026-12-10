@@ -2,9 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Level, Select } from '../codebook/types.ts';
 import { P } from '../paths.ts';
-import { asGeometry, geometryError, type Frame, type RegionGeometry } from './geometry.ts';
+import { geometryProblems, parseRegionGeometry, type RegionGeometry } from './geometry.ts';
 import type { RegionReasoning, Status } from './label.ts';
 import { readJson, siteDir, writeJson } from './sites.ts';
+
+export interface Frame { width: number; height: number }
 
 export interface ManualEntry {
   id: string;
@@ -224,15 +226,15 @@ function parseRegions(raw: unknown, frame: Frame, present: Set<string>, errors: 
     const role = typeof r.role === 'string' ? r.role.trim() : '';
     const label = typeof r.label === 'string' ? r.label.trim() : '';
     if (!role) errors.push(`${where}: role is required`);
-    const geoErr = geometryError(r.geometry, frame, where);
-    if (geoErr) errors.push(geoErr);
-    const geometry = asGeometry(r.geometry);
+    const geometry = parseRegionGeometry(r.geometry);
+    const problems = geometry ? geometryProblems(geometry, frame) : ['geometry must be a rect or a polygon'];
+    for (const problem of problems) errors.push(`${where}: ${problem}`);
     const patterns = Array.isArray(r.patterns) ? r.patterns.filter((p): p is string => typeof p === 'string') : [];
     for (const p of patterns) {
       if (!present.has(p)) errors.push(`${where}: pattern "${p}" is not a present or uncertain entry on this label`);
     }
     const reading = parseReading(r, where, mode, errors);
-    if (!geoErr && geometry && REGION_ID.test(id) && role) out.push({ id, role, label, geometry, patterns, ...reading });
+    if (!problems.length && geometry && REGION_ID.test(id) && role) out.push({ id, role, label, geometry, patterns, ...reading });
   }
   return out;
 }
