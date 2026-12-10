@@ -1,23 +1,25 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { chromium } from 'playwright';
+import type { AddressInfo } from 'node:net';
+import { chromium, type Browser } from 'playwright';
 import { buildBundle } from '../src/codebook/bundle.ts';
 import { loadCodebook } from '../src/codebook/io.ts';
-import { captureSite } from '../src/pipeline/capture.ts';
+import { captureSite, launchBrowser } from '../src/pipeline/capture.ts';
 import { validateLabel, type Label } from '../src/pipeline/label.ts';
 import { provenanceOf } from '../src/pipeline/rater.ts';
 import { startLocalServer } from '../src/pipeline/serve.ts';
 import { readSiteList } from '../src/pipeline/sites.ts';
 import { appUrl, checkStep, describeStep, isAppPath } from '../src/pipeline/steps.ts';
 import { spawn } from 'node:child_process';
-import { AppHost, checkMise, portInUse, readAppJson, startServer, staticDir, stopStrays } from '../src/repos/apps.ts';
-import { archiveContract } from '../src/repos/setup.ts';
+import { AppHost, checkMise, installMissingExactPins, materializeMissingAppJson, portInUse, readAppJson, startServer, staticDir, stopStrays } from '../src/repos/apps.ts';
+import { archiveContract, repairMessage, verifySetup } from '../src/repos/setup.ts';
 import { acceptable, domainQuotas, sample, searchQuery, toCandidate, type Candidate } from '../src/repos/discover.ts';
 import { ExplorerTools, jaccard } from '../src/repos/explore.ts';
-import { checkoutDir, readReposConfig, type ScreenResult } from '../src/repos/frame.ts';
+import { checkoutDir, readReposConfig, type RepoEntry, type ScreenResult } from '../src/repos/frame.ts';
 import { appSpecFor } from '../src/repos/sites.ts';
 import { baseEnv, claudeSandboxSettings, denyReadPaths, findMise, setupEnv, miseEnv, runtimeEnv, runtimeProfile, runtimeSandboxAvailable } from '../src/repos/sandbox.ts';
 import { frameDomains } from '../src/generate/briefs.ts';
@@ -270,6 +272,174 @@ test('checkMise wants exact, installed versions in the checkout\'s mise.toml', {
     assert.match(r.problems.join('\n'), /node@20\.18\.0 is in mise\.toml but not installed/);
     assert.deepEqual(r.tools, { node: '20.18.0' }, 'only tools from this checkout, not the user\'s global config');
   } finally {
+    fs.rmSync(co, { recursive: true, force: true });
+  }
+});
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const port = (s.address() as AddressInfo).port;
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+/** Node binary the runtime sandbox can exec. bwrap hides /tmp, so a mise node installed there is invisible. */
+function hostNode(): string {
+  const candidates = [process.execPath, '/usr/local/bin/node', '/usr/bin/node'];
+  for (const c of candidates) {
+    try {
+      const real = fs.realpathSync(c);
+      if (!real.startsWith('/tmp/') && !real.startsWith('/private/tmp/')) return real;
+    } catch { /* next */ }
+  }
+  return process.execPath;
+}
+
+function fixtureRepo(port: number): RepoEntry {
+  return {
+    slug: 'fixture', repo: 'example/fixture', url: 'https://github.com/example/fixture',
+    commit: 'a'.repeat(40), branch: 'main', domain: 'productivity', stars: 0, license: 'MIT',
+    language: 'TypeScript', topics: [], description: 'Fixture', port,
+    screen: { kind: 'application', runnable: 'server', domain: 'productivity', reason: 'fixture' },
+  };
+}
+
+const blankVerification = (problems: string[]) => ({
+  ok: false, problems, pageErrors: [] as string[], consoleErrors: [] as string[], failedRequests: [] as string[], textChars: 0, visibleElements: 0, title: '',
+});
+
+test('harness installs an exact uninstalled mise pin and repairs a missing app.json', { skip: !findMise() && 'mise not installed', timeout: 120_000 }, async () => {
+  const co = tmp('repair-');
+  const host = tmp('repair-host-');
+  const linkCo = tmp('repair-link-');
+  const escaped = tmp('repair-esc-');
+  const outside = tmp('repair-out-');
+  const staticOnly = tmp('repair-static-');
+  const dead = tmp('repair-dead-');
+  const server = await startLocalServer(0);
+  try {
+    fs.mkdirSync(path.join(co, '.ui-capture', 'out'), { recursive: true });
+    fs.writeFileSync(path.join(co, '.ui-capture', 'out', 'index.html'), '<h1>also built</h1>');
+    fs.writeFileSync(path.join(co, '.ui-capture', 'start.sh'), '#!/bin/bash\nexit 0\n');
+    fs.writeFileSync(path.join(co, 'mise.toml'), [
+      '[tools]',
+      'jq = { version = "1.7.1", postinstall = "touch postinstall-probe" }',
+      'node = "20"',
+      '"npm:left-pad" = "1.3.0"',
+      '',
+      '[hooks]',
+      'postinstall = "touch hook-probe"',
+      '',
+    ].join('\n'));
+    assert.match((await checkMise(co)).problems.join('\n'), /jq@1\.7\.1 is in mise\.toml but not installed/);
+
+    const installed = await installMissingExactPins(co);
+    assert.deepEqual(installed.specs, ['jq@1.7.1']);
+    assert.equal(installed.error, undefined);
+    assert.equal(fs.existsSync(path.join(co, 'postinstall-probe')), false, 'tool postinstall in mise.toml did not run');
+    assert.equal(fs.existsSync(path.join(co, 'hook-probe')), false, 'mise hook did not run');
+    const after = await checkMise(co);
+    assert.equal(after.tools.jq, '1.7.1');
+    assert.ok(!after.problems.some((p) => p.startsWith('jq@')), after.problems.join('\n'));
+    assert.match(after.problems.join('\n'), /node = "20"; use an exact version/);
+    assert.match(after.problems.join('\n'), /npm:left-pad@1\.3\.0 is in mise\.toml but not installed/);
+    assert.deepEqual((await installMissingExactPins(co)).specs, [], 'a second pass does not reinstall');
+
+    assert.equal(materializeMissingAppJson(co), true);
+    const written = readAppJson(co);
+    assert.equal(written.app?.mode, 'server', 'start.sh wins when both serve files exist');
+    assert.equal(written.app?.entry, '/');
+    assert.deepEqual(written.problems, []);
+    assert.equal(materializeMissingAppJson(co), false, 'valid JSON is left alone');
+    fs.writeFileSync(path.join(co, '.ui-capture', 'app.json'), '{');
+    assert.equal(materializeMissingAppJson(co), true, 'invalid JSON is replaced when the app can be served');
+    assert.deepEqual(readAppJson(co).problems, []);
+    fs.writeFileSync(path.join(co, '.ui-capture', 'app.json'), JSON.stringify({ mode: 'server', entry: '/', notes: 'agent wrote this', stubs: [] }));
+    assert.equal(materializeMissingAppJson(co), false);
+    assert.match(fs.readFileSync(path.join(co, '.ui-capture', 'app.json'), 'utf8'), /agent wrote this/);
+
+    const secret = path.join(host, 'secret');
+    fs.writeFileSync(secret, 'keep');
+    fs.mkdirSync(path.join(linkCo, '.ui-capture'));
+    fs.writeFileSync(path.join(linkCo, '.ui-capture', 'start.sh'), '#!/bin/bash\nexit 0\n');
+    fs.symlinkSync(secret, path.join(linkCo, '.ui-capture', 'app.json'));
+    assert.equal(materializeMissingAppJson(linkCo), true);
+    assert.equal(fs.readFileSync(secret, 'utf8'), 'keep', 'writing app.json does not follow a symlink out of the checkout');
+    assert.equal(fs.lstatSync(path.join(linkCo, '.ui-capture', 'app.json')).isSymbolicLink(), false);
+    assert.deepEqual(readAppJson(linkCo).problems, []);
+
+    fs.mkdirSync(path.join(escaped, '.ui-capture'));
+    fs.writeFileSync(path.join(outside, 'index.html'), '<h1>host</h1>');
+    fs.symlinkSync(outside, path.join(escaped, '.ui-capture', 'out'));
+    fs.symlinkSync('/bin/true', path.join(escaped, '.ui-capture', 'start.sh'));
+    assert.equal(materializeMissingAppJson(escaped), false);
+    assert.equal(fs.existsSync(path.join(escaped, '.ui-capture', 'app.json')), false, 'a contract is not invented from files outside the checkout');
+
+    fs.mkdirSync(path.join(staticOnly, '.ui-capture', 'out'), { recursive: true });
+    fs.writeFileSync(path.join(staticOnly, '.ui-capture', 'out', 'index.html'), '<h1>Static fixture</h1>');
+    assert.equal(materializeMissingAppJson(staticOnly), true);
+    assert.equal(readAppJson(staticOnly).app?.mode, 'static');
+    assert.deepEqual(readAppJson(staticOnly).problems, []);
+
+    const bare = tmp('repair-bare-');
+    assert.equal(materializeMissingAppJson(bare), false);
+    assert.match(readAppJson(bare).problems[0], /app\.json is missing/);
+    fs.rmSync(bare, { recursive: true, force: true });
+
+    const missing = repairMessage(blankVerification(['./.ui-capture/app.json is missing or not valid JSON (ENOENT: no such file or directory).']), undefined);
+    assert.match(missing, /Write \.\/\.ui-capture\/app\.json/);
+    assert.match(missing, /check-contract\.mjs/);
+    const served = repairMessage(blankVerification(['The page renders blank (0 characters of text, 0 visible elements).']), 'server');
+    assert.doesNotMatch(served, /Write \.\/\.ui-capture\/app\.json/);
+    assert.match(served, /start\.sh/);
+
+    fs.mkdirSync(path.join(dead, '.ui-capture'));
+    fs.writeFileSync(path.join(dead, 'mise.toml'), '[tools]\njq = "1.7.1"\n');
+    fs.writeFileSync(path.join(dead, '.ui-capture', 'start.sh'), '#!/bin/bash\nexit 1\n');
+    const cfg = readReposConfig();
+    const local = { ...cfg, setup: { ...cfg.setup, sandbox: runtimeSandboxAvailable(), startupSeconds: 15 } };
+    const deadCheck = await verifySetup(fixtureRepo(await freePort()), dead, local, null as unknown as Browser, server);
+    assert.equal(deadCheck.materialized, true);
+    assert.deepEqual(deadCheck.installed, ['jq@1.7.1']);
+    assert.equal(readAppJson(dead).problems.length, 0, 'the contract is valid');
+    assert.equal(deadCheck.v.ok, false, 'a start.sh that does not serve still fails verification');
+    assert.match(deadCheck.v.problems.join('\n'), /start\.sh exited/);
+  } finally {
+    await server.close();
+    for (const d of [co, host, linkCo, escaped, outside, staticOnly, dead]) fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test('verifySetup repairs a missing app.json and serves the app', { skip: (!findMise() || !hasBrowser) && 'needs mise and a Playwright browser', timeout: 120_000 }, async () => {
+  const co = tmp('serve-repair-');
+  const browser = await launchBrowser();
+  const server = await startLocalServer(0);
+  const port = await freePort();
+  try {
+    fs.mkdirSync(path.join(co, '.ui-capture'));
+    fs.writeFileSync(path.join(co, 'mise.toml'), '[tools]\njq = "1.7.1"\n');
+    fs.writeFileSync(path.join(co, '.ui-capture', 'site.html'), `<!doctype html><html><head><title>Fixture library</title></head><body><h1>Fixture library</h1><p>Seeded records for an established user of this app, with enough text to count as a real page.</p></body></html>`);
+    fs.writeFileSync(path.join(co, 'server.mjs'), `import http from 'node:http'; import fs from 'node:fs';
+const html = fs.readFileSync(new URL('./.ui-capture/site.html', import.meta.url));
+http.createServer((q, s) => { s.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); s.end(html); }).listen(Number(process.env.PORT), '127.0.0.1');
+`);
+    fs.writeFileSync(path.join(co, '.ui-capture', 'start.sh'), `#!/bin/bash\nexec ${JSON.stringify(hostNode())} server.mjs\n`);
+    const cfg = readReposConfig();
+    const local = { ...cfg, setup: { ...cfg.setup, sandbox: runtimeSandboxAvailable(), startupSeconds: 20 } };
+    const checked = await verifySetup(fixtureRepo(port), co, local, browser, server);
+    assert.equal(checked.materialized, true);
+    assert.deepEqual(checked.installed, ['jq@1.7.1']);
+    assert.equal(checked.tools?.jq, '1.7.1');
+    assert.deepEqual(readAppJson(co).problems, []);
+    assert.equal(checked.v.ok, true, checked.v.problems.join('\n'));
+    assert.match(checked.v.title, /Fixture library/);
+  } finally {
+    await server.close();
+    await browser.close();
     fs.rmSync(co, { recursive: true, force: true });
   }
 });

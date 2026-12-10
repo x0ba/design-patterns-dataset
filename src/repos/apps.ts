@@ -79,37 +79,187 @@ export function readAppJson(checkout: string): { app?: AppJson; problems: string
   return { app, problems };
 }
 
+function realpathOf(p: string): string {
+  try { return fs.realpathSync(p); } catch { return path.resolve(p); }
+}
+
+/** True when `file` is a regular file whose real path stays inside `checkout`. */
+function fileInsideCheckout(checkout: string, file: string): boolean {
+  const st = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!st || (!st.isFile() && !st.isSymbolicLink())) return false;
+  try {
+    const root = realpathOf(checkout);
+    const real = fs.realpathSync(file);
+    if (!(real === root || real.startsWith(root + path.sep))) return false;
+    return fs.statSync(real).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Mode implied by files the agent already left. Server wins when start.sh is
+ * a real file in the checkout; static is the production build in out/.
+ * A symlink that leaves the checkout is not a contract.
+ */
+function servableMode(checkout: string): AppJson['mode'] | undefined {
+  const dir = path.join(checkout, CONTRACT_DIR);
+  if (fileInsideCheckout(checkout, path.join(dir, 'start.sh'))) return 'server';
+  const index = path.join(dir, 'out', 'index.html');
+  if (!fileInsideCheckout(checkout, index)) return undefined;
+  try { staticDir(checkout); return 'static'; } catch { return undefined; }
+}
+
+/**
+ * Write .ui-capture/app.json when it is missing or not valid JSON and the
+ * checkout already has the file that mode serves. Does not invent a contract
+ * for a repo that cannot be served, and does not replace valid JSON (a wrong
+ * field still fails readAppJson). Returns whether a file was written.
+ */
+export function materializeMissingAppJson(checkout: string): boolean {
+  const mode = servableMode(checkout);
+  if (!mode) return false;
+  const dir = path.join(checkout, CONTRACT_DIR);
+  const dirReal = realpathOf(dir);
+  const root = realpathOf(checkout);
+  if (!(dirReal === root || dirReal.startsWith(root + path.sep))) return false;
+  const file = path.join(dir, 'app.json');
+  const st = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (st?.isSymbolicLink()) {
+    // Drop the link itself. Writing through it could truncate a host file.
+    try { fs.unlinkSync(file); } catch { return false; }
+  } else if (st?.isFile()) {
+    try { JSON.parse(fs.readFileSync(file, 'utf8')); return false; } catch { /* replace invalid JSON */ }
+  } else if (st) {
+    return false;
+  }
+  const app: AppJson = {
+    mode,
+    entry: '/',
+    login: null,
+    stubs: [],
+    notes: 'Harness wrote this contract because .ui-capture/app.json was missing or not valid JSON. The UI is served from the files already in .ui-capture.',
+  };
+  const tmpFile = path.join(dir, `.app.json.${process.pid}.tmp`);
+  try {
+    fs.rmSync(tmpFile, { force: true });
+    fs.writeFileSync(tmpFile, JSON.stringify(app, null, 2) + '\n', { mode: 0o644, flag: 'wx' });
+    fs.renameSync(tmpFile, file);
+  } catch {
+    fs.rmSync(tmpFile, { force: true });
+    return false;
+  }
+  return true;
+}
+
 // -------------------------------------------------------------------- mise
 
 export interface MiseCheck { tools: Record<string, string>; problems: string[] }
 
+export interface MiseInstall { specs: string[]; error?: string }
+
+interface MiseTool {
+  version: string;
+  requested_version?: string;
+  installed?: boolean;
+  source?: { path?: string };
+}
+
 const EXACT = /^\d+(\.\d+){2,}([-+.][0-9A-Za-z.-]+)?$/;
+/** Core registry names. `npm:` / `aqua:` / `go:` specs run package code; the agent installs those. */
+const CORE_TOOL = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
+const MISE_INSTALL_TIMEOUT_MS = 5 * 60_000;
+
+function hasMiseToml(checkout: string): boolean {
+  return ['mise.toml', '.mise.toml'].some((f) => fs.existsSync(path.join(checkout, f)));
+}
+
+function runMise(checkout: string, args: string[], opts: { offline?: boolean; timeoutMs?: number } = {}): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  const mise = findMise();
+  if (!mise) return Promise.resolve({ code: 1, stdout: '', stderr: 'mise is not installed' });
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const env = { ...baseEnv(), ...miseEnv(checkout, mise), ...(opts.offline ? { MISE_OFFLINE: '1' } : {}) };
+    const p = spawn(mise, args, { cwd: checkout, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    const finish = (code: number | null, err?: string) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve({ code, stdout, stderr: err ? `${stderr}${err}` : stderr });
+    };
+    timer = opts.timeoutMs ? setTimeout(() => { p.kill('SIGTERM'); finish(null, '\nmise timed out'); }, opts.timeoutMs) : undefined;
+    p.stdout.on('data', (d) => { stdout += d; });
+    p.stderr.on('data', (d) => { stderr += d; });
+    p.on('error', (e) => finish(1, e.message));
+    p.on('exit', (code) => finish(code));
+  });
+}
+
+/** Tools requested by this checkout's mise config. Offline: serving and the check must not download. */
+async function miseCurrent(checkout: string): Promise<{ tools: Record<string, MiseTool[]>; error?: string }> {
+  const out = await runMise(checkout, ['ls', '--current', '--json'], { offline: true });
+  try {
+    const parsed = JSON.parse(out.stdout) as Record<string, MiseTool[]>;
+    return { tools: parsed };
+  } catch {
+    return { tools: {}, error: `\`mise ls --current\` failed: ${out.stderr.trim().slice(0, 400)}` };
+  }
+}
+
+function fromCheckout(checkout: string, t: MiseTool): boolean {
+  const from = t.source?.path ? realpathOf(t.source.path) : undefined;
+  if (!from) return true;
+  const root = realpathOf(checkout);
+  return from === root || from.startsWith(root + path.sep);
+}
+
+/**
+ * Install exact core-tool pins that `mise ls --current` reports as missing.
+ * `--no-config --no-hooks` so an untrusted mise.toml cannot run a postinstall,
+ * a hook, or a swapped backend; versions still land in the checkout's mise
+ * data dir, which the offline check reads. Inexact pins and backend specs are
+ * left for the agent.
+ */
+export async function installMissingExactPins(checkout: string): Promise<MiseInstall> {
+  if (!findMise()) return { specs: [] };
+  if (!hasMiseToml(checkout)) return { specs: [] };
+  const listed = await miseCurrent(checkout);
+  if (listed.error) return { specs: [], error: listed.error };
+  const specs: string[] = [];
+  for (const [name, entries] of Object.entries(listed.tools)) {
+    if (!CORE_TOOL.test(name)) continue;
+    for (const t of entries ?? []) {
+      if (!fromCheckout(checkout, t)) continue;
+      const requested = t.requested_version ?? t.version;
+      if (t.installed || !EXACT.test(requested)) continue;
+      specs.push(`${name}@${requested}`);
+    }
+  }
+  if (!specs.length) return { specs: [] };
+  const out = await runMise(checkout, ['--no-config', '--no-hooks', 'install', ...specs], { timeoutMs: MISE_INSTALL_TIMEOUT_MS });
+  if (out.code !== 0) {
+    const detail = (out.stderr || out.stdout).trim().split('\n').filter(Boolean).slice(-3).join(' ').slice(0, 400);
+    return { specs, error: detail || `exit ${out.code}` };
+  }
+  return { specs };
+}
 
 /** Every tool the checkout's mise config asks for is pinned to an exact version and installed. */
 export async function checkMise(checkout: string): Promise<MiseCheck> {
   const mise = findMise();
   if (!mise) return { tools: {}, problems: ['mise is not installed on the harness machine.'] };
-  if (!['mise.toml', '.mise.toml'].some((f) => fs.existsSync(path.join(checkout, f)))) {
+  if (!hasMiseToml(checkout)) {
     return { tools: {}, problems: ['There is no mise.toml at the repo root. Pin every runtime and tool you used (node, the package manager, python, ...) there with exact versions and install them with mise.'] };
   }
-  const out = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
-    const p = spawn(mise, ['ls', '--current', '--json'], { cwd: checkout, env: { ...baseEnv(), ...miseEnv(checkout, mise), MISE_OFFLINE: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '', stderr = '';
-    p.stdout.on('data', (d) => (stdout += d));
-    p.stderr.on('data', (d) => (stderr += d));
-    p.on('error', (e) => resolve({ code: 1, stdout, stderr: e.message }));
-    p.on('exit', (code) => resolve({ code, stdout, stderr }));
-  });
-  let parsed: Record<string, { version: string; requested_version?: string; installed?: boolean; source?: { path?: string } }[]>;
-  try { parsed = JSON.parse(out.stdout); } catch { return { tools: {}, problems: [`\`mise ls --current\` failed: ${out.stderr.trim().slice(0, 400)}`] }; }
+  const listed = await miseCurrent(checkout);
+  if (listed.error) return { tools: {}, problems: [listed.error] };
   const tools: Record<string, string> = {};
   const problems: string[] = [];
-  const real = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
-  const root = real(checkout);
-  for (const [name, entries] of Object.entries(parsed)) {
-    for (const t of entries) {
-      const from = t.source?.path ? real(t.source.path) : undefined;
-      if (from && !(from === root || from.startsWith(root + path.sep))) continue; // not from this checkout's config
+  for (const [name, entries] of Object.entries(listed.tools)) {
+    for (const t of entries ?? []) {
+      if (!fromCheckout(checkout, t)) continue;
       const requested = t.requested_version ?? t.version;
       if (!EXACT.test(requested)) problems.push(`mise.toml pins ${name} = "${requested}"; use an exact version (e.g. "${t.version}").`);
       if (!t.installed) problems.push(`${name}@${t.version} is in mise.toml but not installed; run \`mise install\`.`);
