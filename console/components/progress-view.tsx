@@ -110,7 +110,7 @@ export async function ProgressView({ batch }: { batch?: string }) {
       <Reliability b={b} />
 
       <section className="panel panel-flush" aria-labelledby="sites-h">
-        <SitesTable batch={b.batch} raters={b.raters} sites={b.sites} />
+        <SitesTable key={b.batch} batch={b.batch} raters={b.raters} sites={b.sites} />
       </section>
     </>
   );
