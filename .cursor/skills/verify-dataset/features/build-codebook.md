@@ -32,4 +32,4 @@ Preconditions:
 - The build rewrites the codebook build in Storage. That directory is gitignored. Do not commit it.
 - A second build while one is running attaches to the same job.
 - A CLI build can leave the open Runs row on `Running` after Storage already says `succeeded`. Opening Collections again shows `Done`. Do not start a second build to force the row to move.
-- Output paths are only in the Storage section of `../SKILL.md`. An R2 migration in flight will change where the bundle lives.
+- The codebook build stays on the local disk named in Storage. It is not an object-store key.

@@ -8,12 +8,13 @@ Prepare repos clones the frame, sets each app up in a sandbox, and explores its 
 - `needs-bwrap` refuses server-mode setup when bubblewrap is missing.
 - `needs-mise` refuses setup when mise is missing.
 - `explore` is the browser pass over apps that already have a setup record.
+- `rebuild` restores a server app from its setup record when the checkout is gone.
 
 ## How to get to it (user POV)
 
 - Discover a frame first.
-- Then `node scripts/prepare-repos.ts --batch <batch>`.
-- Or choose `Prepare repos (repos)` on Collections and `Start`.
+- Then `node scripts/prepare-repos.ts --batch <batch> [--concurrency N] [--only slug] [--stage setup|explore|all] [--redo-setup] [--redo-explore] [--rebuild]`.
+- Or choose `Prepare repos (repos)` on Collections, fill `Batch name`, and optionally `Concurrency` and `Only slugs (optional)`, then `Start`. That form runs stage `all`. It does not send `--stage`, `--redo-setup`, `--redo-explore`, or `--rebuild`. The form's concurrency starts at `2`. The CLI default is `4`.
 
 ## Driving it with verify-dataset
 
@@ -53,9 +54,11 @@ The process exits 0. Stdout includes `(sandboxed)`. `repos/scratch-verify-prepar
 
 A missing frame still exits 1 before dispatch. A machine without `/usr/bin/bwrap` still exits 1 with `bubblewrap` in stderr, before dispatch.
 
+- **Rebuild.** After the scratch prepare above, `repos/scratch-verify-prepare/hello-world/setup.json` has `"ok": true` and `"mode": "server"`. Remove the checkout `~/.cache/design-patterns-dataset/repos/scratch-verify-prepare/hello-world` (the default `setup.checkoutRoot`). Run `CLAUDE_MOCK=ok node .cursor/skills/verify-dataset/bin/verify-dataset.mjs cli --evidence .cursor/skills/verify-dataset/evidence/prepare-repos-rebuild -- node scripts/prepare-repos.ts --batch scratch-verify-prepare --only hello-world --rebuild`. Stdout contains `rebuild` and `✓`. `rebuild.json` has `"ok": true`. `explore.json` is unchanged. A checkout that is still present skips rebuild and does not count as this sub-feature.
+
 ## Gotchas
 
 - The scratch frame is the batch under test. Do not pass `--batch repo-001`. That writes setup records into the versioned dataset.
 - Do not set `setup.sandbox: false`, install a fake `bwrap`, or switch the batch to a generated site.
 - `CLAUDE_MOCK` unset still spawns `claude` on `PATH`. This recipe is a pass of clone, mise, bubblewrap, and explore replay with the fixture. The real model was not called.
-- A successful prepare writes under the repo-setup and site-list paths in Storage. An R2 migration in flight will change those paths. Update the Storage section of `../SKILL.md`.
+- A successful prepare writes the per-repo directory and the site list named in Storage. The frame file and the site list stay in the working tree. When the store is configured, `repos/<batch>/` is hydrated before the run and published after it. The log line is `object store: <n> object(s) for prepare-repos <batch>`. Do not delete those objects. Do not use the batch name `scratch-polygon-b1af`.

@@ -33,4 +33,4 @@ Preconditions:
 - The ready line says `localhost` in the URL and `0.0.0.0` in the listen address. A check for `http://0.0.0.0:4317` in the log does not match.
 - Drive the browser at `127.0.0.1`. `reach` is the non-loopback check. Do not point the browser at the LAN address and call a dev-origin failure a product bug until `ALLOWED_DEV_ORIGINS` (read by `console/next.config.ts`) includes that host.
 - `--name Live` does not match the header status. Use `--text Live`.
-- Output paths are only in the Storage section of `../SKILL.md`. An R2 migration in flight will change them.
+- A configured store does not change the Collections ready check. Progress may list remote batches. Paths are in the Storage section of `../SKILL.md`. Do not delete bucket objects.

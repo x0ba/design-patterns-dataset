@@ -34,4 +34,4 @@ Preconditions:
 - Search hits the GitHub API. A 401 or a missing `gh` login is an unmet precondition. Do not stub the search.
 - `--search-only` returns before the screener model. Dropping the flag calls the model. This VM has no `claude` command, so the write path cannot finish here.
 - The Collections form cannot set search-only. The terminal command is the preview path.
-- Output paths are only in the Storage section of `../SKILL.md`. An R2 migration in flight will change where a written frame would live.
+- The repo frame stays in the working tree named in Storage. It is not an object-store key. Do not delete bucket objects.
