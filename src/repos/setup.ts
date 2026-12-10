@@ -18,7 +18,7 @@
 // (without loading the checkout's mise hooks or backends) and, when start.sh
 // or out/index.html is already in the checkout, writes a missing app.json.
 // It then serves the static build or starts start.sh itself (sandboxed, no
-// network), and opens the entry page at 1440×900. A missing or broken result
+// network), and opens the entry page at 1440×900. A page that is not working
 // goes back to the same session, up to `repairRounds` times.
 //
 // repos/<batch>/<slug>/
@@ -42,7 +42,7 @@ import type { LocalServer } from '../pipeline/serve.ts';
 import { appUrl } from '../pipeline/steps.ts';
 import { writeJson } from '../pipeline/sites.ts';
 import { usageGate, UsageLimitError } from '../pipeline/usage-limit.ts';
-import { checkMise, CONTRACT_DIR, installMissingExactPins, materializeMissingAppJson, readAppJson, startServer, staticDir, stopStrays, type AppHost, type AppJson, type AppSpec, type MiseInstall } from './apps.ts';
+import { checkMise, CONTRACT_DIR, installMissingExactPins, materializeMissingAppJson, readAppJson, ServeFailure, startServer, staticDir, stopStrays, type AppHost, type AppJson, type AppSpec, type MiseInstall } from './apps.ts';
 import { harvestMiseToCache, sharedCacheRoot } from './cache.ts';
 import { checkoutDir, recordDir, type ReposConfig, type RepoEntry } from './frame.ts';
 import { formatPreflightSummary, pruneStaticCheckout, runPreflight } from './preflight.ts';
@@ -121,6 +121,26 @@ Write large data sets with a short generator script rather than as one long lite
 I'll open it at ${VIEWPORT.width}×${VIEWPORT.height}.`;
 }
 
+export function nextRepair(
+  v: Verification,
+  mode: string | undefined,
+  repairs: number,
+  maxRepairs: number,
+  serveFailure: boolean,
+  slug: string,
+  log?: (s: string) => void,
+): { repairs: number; prompt?: string } {
+  if (v.ok || repairs >= maxRepairs) return { repairs };
+  const line = v.problems[0]?.split('\n')[0] ?? 'verification failed';
+  if (serveFailure) {
+    log?.(`  ${slug}: serve failure, no repair round: ${line}`);
+    return { repairs };
+  }
+  const next = repairs + 1;
+  log?.(`  ${slug}: not working yet, repair ${next}/${maxRepairs}: ${line}`);
+  return { repairs: next, prompt: repairMessage(v, mode) };
+}
+
 export function repairMessage(v: Verification, mode: string | undefined): string {
   const how = mode === 'server' ? `I ran ./${CONTRACT_DIR}/start.sh and opened the entry page` : mode === 'static' ? `I served ./${CONTRACT_DIR}/out from a plain static file server and opened the entry page` : 'I checked what you left';
   const lines = [`${how} in Chrome at ${VIEWPORT.width}×${VIEWPORT.height}, and it isn't working:`, '', v.problems.join('\n\n'), '', 'Please fix it.'];
@@ -153,13 +173,13 @@ export async function verifySetup(
   server: LocalServer,
   previewFile?: string,
   opts?: VerifyOptions,
-): Promise<{ v: Verification; app?: AppJson; tools?: Record<string, string>; serverBase?: string; installed?: string[]; materialized?: boolean }> {
+): Promise<{ v: Verification; app?: AppJson; tools?: Record<string, string>; serverBase?: string; installed?: string[]; materialized?: boolean; serveFailure?: boolean }> {
   // Do the reliable half before the offline check: install exact pins, and write
   // app.json when the serve files are already there. A repo that still cannot
   // be served fails below, on readAppJson or on the page load.
   const pinned: MiseInstall = await installMissingExactPins(checkout);
   const materialized = materializeMissingAppJson(checkout);
-  const { app, problems } = readAppJson(checkout);
+  const { app, problems, serveFailure } = readAppJson(checkout);
   const mise = await checkMise(checkout);
   problems.push(...mise.problems);
   if (pinned.error && mise.problems.some((p) => p.includes('not installed'))) {
@@ -170,7 +190,8 @@ export async function verifySetup(
     ...(pinned.specs.length ? { installed: pinned.specs } : {}),
     ...(materialized ? { materialized: true } : {}),
   };
-  if (!app || problems.length) return { v: failed(problems), app, tools, ...harness };
+  const blocked = (why: ServeFailure) => ({ v: failed([why.message]), app, tools, ...harness, serveFailure: true });
+  if (!app || problems.length) return { v: failed(problems), app, tools, ...harness, ...(serveFailure ? { serveFailure: true } : {}) };
   if (app.mode === 'static') {
     const base = server.mount(`verify-${r.slug}`, staticDir(checkout));
     try {
@@ -187,6 +208,7 @@ export async function verifySetup(
     try {
       base = await opts.apps.acquire(spec);
     } catch (e) {
+      if (e instanceof ServeFailure) return blocked(e);
       return { v: failed([(e as Error).message]), app, tools, ...harness };
     }
     let keep = false;
@@ -205,6 +227,7 @@ export async function verifySetup(
   try {
     s = await startServer(spec, { sandbox: cfg.setup.sandbox, startupSeconds: cfg.setup.startupSeconds });
   } catch (e) {
+    if (e instanceof ServeFailure) return blocked(e);
     return { v: failed([(e as Error).message]), app, tools, ...harness };
   }
   try {
@@ -346,6 +369,7 @@ export async function setupRepo(job: SetupJob): Promise<SetupRecord> {
   let session: CodingSessionOutcome | undefined;
   let changes: SetupRecord['changes'];
   let repairs = 0;
+  let serveFailure = false;
   let error: string | undefined;
   let heldServerBase: string | undefined;
   let prompt = '';
@@ -370,6 +394,7 @@ export async function setupRepo(job: SetupJob): Promise<SetupRecord> {
     verification = res.v;
     app = res.app;
     tools = res.tools;
+    serveFailure = !!res.serveFailure;
     heldServerBase = res.serverBase;
     if (res.installed?.length) log({ type: 'harness', text: `mise install ${res.installed.join(' ')}` });
     if (res.materialized) log({ type: 'harness', text: 'wrote .ui-capture/app.json from start.sh or out/index.html already in the checkout' });
@@ -402,10 +427,9 @@ export async function setupRepo(job: SetupJob): Promise<SetupRecord> {
           onSessionId: (id) => { resumeSessionId = id; },
           onTurnEnd: async ({ round }) => {
             await verify(round, true);
-            if (verification!.ok || repairs >= opts.maxRepairs) return undefined;
-            repairs++;
-            job.log?.(`  ${r.slug}: not working yet, repair ${repairs}/${opts.maxRepairs}: ${verification!.problems[0].split('\n')[0]}`);
-            return repairMessage(verification!, app?.mode);
+            const step = nextRepair(verification!, app?.mode, repairs, opts.maxRepairs, serveFailure, r.slug, job.log);
+            repairs = step.repairs;
+            return step.prompt;
           },
         });
         session = mergeSessionOutcomes(session, outPart);
@@ -442,8 +466,9 @@ export async function setupRepo(job: SetupJob): Promise<SetupRecord> {
     }
     if (firstOut.timedOut) await verify('timeout', true);
 
-    // Escalate to the primary model / higher effort in the SAME checkout if the lighter static tier failed.
-    if (!verification?.ok && initialTier.isLightTier) {
+    if (!verification?.ok && initialTier.isLightTier && serveFailure) {
+      log({ type: 'harness', text: 'not escalating: serve failure' });
+    } else if (!verification?.ok && initialTier.isLightTier) {
       escalated = true;
       await releaseHeldServer();
       activeChoice = { model: cfg.setup.model, effort: cfg.setup.repairEffort ?? cfg.setup.effort, command: cfg.setup.command };
