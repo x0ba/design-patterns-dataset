@@ -6,6 +6,7 @@
 //   node scripts/migrate-to-data-store.ts
 //   node scripts/migrate-to-data-store.ts --apply
 
+import '../src/load-env.ts';
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';

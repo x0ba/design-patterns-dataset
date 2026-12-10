@@ -11,6 +11,7 @@
 // major for deprecations) and append to codebook/CHANGELOG.md — then rebuild
 // dist/ with scripts/build-codebook.ts before the next batch.
 
+import '../src/load-env.ts';
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
 import { openStore } from '../src/data-store/index.ts';

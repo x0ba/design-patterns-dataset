@@ -8,6 +8,7 @@
 // units, where the patterns of a site are the union of what any rater listed and
 // an unlisted pattern counts as "absent" for a rater who submitted a label.
 
+import '../src/load-env.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';

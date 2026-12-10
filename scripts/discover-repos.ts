@@ -9,6 +9,7 @@
 // domain without calling a model. Needs `gh` logged in. Review the frame
 // before running scripts/prepare-repos.ts.
 
+import '../src/load-env.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';

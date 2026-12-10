@@ -3,6 +3,7 @@
 //
 //   node scripts/site-variety.ts sites/batch-001.yaml [--batch batch-001] [--json]
 
+import '../src/load-env.ts';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { labelSchema, loadBundle } from '../src/pipeline/label.ts';

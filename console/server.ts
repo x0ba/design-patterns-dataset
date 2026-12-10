@@ -5,6 +5,7 @@
 // Shared state: dataset/.control/state.json (jobs) plus dataset/ file watches for
 // batch progress. Live updates go to every browser on /api/events (SSE).
 
+import '../src/load-env.ts';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { parse } from 'node:url';

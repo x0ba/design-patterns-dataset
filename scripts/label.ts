@@ -13,6 +13,7 @@
 // A Claude Code usage limit pauses the whole run. In-flight raters stop, no
 // further site is labeled, and the interrupted raters continue after the reset.
 
+import '../src/load-env.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';

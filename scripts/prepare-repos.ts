@@ -18,6 +18,7 @@
 // re-clones and redoes exploration too. A Claude Code usage limit pauses the
 // run until the reset.
 
+import '../src/load-env.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';

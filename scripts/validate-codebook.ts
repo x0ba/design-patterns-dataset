@@ -4,6 +4,7 @@
 //
 //   node scripts/validate-codebook.ts
 
+import '../src/load-env.ts';
 import { validateCodebook } from '../src/codebook/validate.ts';
 import { withCliDispatch } from '../src/dispatch/run-cli.ts';
 

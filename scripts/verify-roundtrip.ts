@@ -15,6 +15,7 @@
 // live-editing alternates (<marble-alt>, resolved to the active one) and the
 // configurator's current picks (data-pick / aria-pressed), which are UI state.
 
+import '../src/load-env.ts';
 import fs from 'node:fs';
 import { P } from '../src/paths.ts';
 import { firstDiff } from '../src/codebook/convert.ts';

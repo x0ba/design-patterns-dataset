@@ -5,6 +5,7 @@
 //
 // Refuses to build an invalid codebook.
 
+import '../src/load-env.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { P } from '../src/paths.ts';
