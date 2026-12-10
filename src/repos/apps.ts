@@ -22,7 +22,7 @@ import path from 'node:path';
 import type { LocalServer } from '../pipeline/serve.ts';
 import { isAppPath } from '../pipeline/steps.ts';
 import { INNER_SCRIPT, PortBridge } from './netbridge.ts';
-import { BWRAP, baseEnv, bwrapArgs, findMise, miseEnv, runtimeEnv, runtimeProfile, runtimeSandboxKind } from './sandbox.ts';
+import { BWRAP, baseEnv, bwrapArgs, checkoutEnv, findMise, miseEnv, runtimeEnv, runtimeProfile, runtimeSandboxKind } from './sandbox.ts';
 
 export class ServeFailure extends Error {
   constructor(message: string) {
@@ -360,6 +360,57 @@ export async function stopStrays(checkout: string, port?: number): Promise<numbe
 
 export function logTail(file: string, lines = 40): string {
   try { return fs.readFileSync(file, 'utf8').split('\n').slice(-lines).join('\n').trim(); } catch { return ''; }
+}
+
+/**
+ * Run `.ui-capture/install.sh` once. The script is the agent's build, so it gets
+ * network (registries) and a write jail: the checkout is writable, credential
+ * dirs are hidden, and the environment is the setup allowlist. A symlink that
+ * leaves the checkout is not a script.
+ */
+export async function runInstallScript(checkout: string, opts: { sandbox: boolean; timeoutSeconds: number }): Promise<{ ran: boolean; error?: string }> {
+  const script = path.join(checkout, CONTRACT_DIR, 'install.sh');
+  if (!fileInsideCheckout(checkout, script)) return { ran: false };
+  const kind = opts.sandbox ? runtimeSandboxKind() : undefined;
+  if (opts.sandbox && !kind) return { ran: true, error: 'install.sh did not run: no sandbox on this machine' };
+  const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ui-capture-install-'));
+  const logFile = path.join(runDir, 'install.log');
+  const logFd = fs.openSync(logFile, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
+  let cmd = '/bin/bash';
+  let args = [script];
+  if (kind === 'sandbox-exec') {
+    const profileFile = path.join(runDir, 'profile.sb');
+    fs.writeFileSync(profileFile, runtimeProfile([checkout], os.homedir(), { network: true }));
+    cmd = '/usr/bin/sandbox-exec';
+    args = ['-f', profileFile, '/bin/bash', script];
+  } else if (kind === 'bwrap') {
+    cmd = BWRAP;
+    args = [...bwrapArgs([checkout], checkout, os.homedir(), { network: true }), '--chdir', checkout, '--', '/bin/bash', script];
+  }
+  const proc = spawn(cmd, args, {
+    cwd: checkout,
+    env: { ...baseEnv(), ...checkoutEnv(checkout) },
+    detached: true,
+    stdio: ['ignore', logFd, logFd],
+  });
+  fs.closeSync(logFd);
+  const finished = new Promise<number | null>((resolve) => proc.once('exit', (code) => resolve(code)));
+  let timer: NodeJS.Timeout | undefined;
+  const timedOut = new Promise<number | null>((resolve) => {
+    timer = setTimeout(() => resolve(null), opts.timeoutSeconds * 1000);
+  });
+  const code = await Promise.race([finished, timedOut]);
+  clearTimeout(timer);
+  if (code === null) {
+    killGroup(proc, 'SIGKILL');
+    const tail = logTail(logFile);
+    fs.rmSync(runDir, { recursive: true, force: true });
+    return { ran: true, error: `install.sh did not finish within ${opts.timeoutSeconds}s\n${tail}` };
+  }
+  const tail = logTail(logFile);
+  fs.rmSync(runDir, { recursive: true, force: true });
+  if (code !== 0) return { ran: true, error: `install.sh exited ${code}\n${tail}` };
+  return { ran: true };
 }
 
 /** Environment for start.sh: no inherited secrets, caches and temp inside the checkout. */

@@ -523,9 +523,11 @@ several views.
    `start.sh` that serves the app on its assigned port. The
    harness then checks the result the way labeling will use it. It serves
    `out/`, or runs `start.sh` itself, then opens the entry page at 1440×900.
-   A page that is not working goes back to the same session (`repairRounds`).
-   A missing serve file, a `start.sh` that exits, or a port that never answers
-   stops after that check. The agent's diff
+   A page that loads but is not working goes back to the same session
+   (`repairRounds`). When the app did not serve and the agent left
+   `install.sh`, the harness runs that script and checks again. A missing
+   serve file, a `start.sh` that exits, or a port that never answers stops
+   after that check when no install script exists. The agent's diff
    against the pinned commit (including `mise.toml`) is kept in `setup.patch`.
    Its own scripts in `.ui-capture/` (`start.sh`, seed and stub scripts) are
    kept in `ui-capture/`, without builds, caches or installs.

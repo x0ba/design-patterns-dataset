@@ -18,8 +18,11 @@
 // (without loading the checkout's mise hooks or backends) and, when start.sh
 // or out/index.html is already in the checkout, writes a missing app.json.
 // It then serves the static build or starts start.sh itself (sandboxed, no
-// network), and opens the entry page at 1440×900. A page that is not working
-// goes back to the same session, up to `repairRounds` times.
+// network), and opens the entry page at 1440×900. When that did not serve and
+// the agent left .ui-capture/install.sh, the harness runs that script (with
+// network, still jailed to the checkout) and checks again. A page that loads
+// but is not working goes back to the same session, up to `repairRounds`
+// times. A serve failure with no install script does not.
 //
 // repos/<batch>/<slug>/
 //   setup.json              repo + commit, mode, entry, login, stubs, tool versions, verification, cost, change stats
@@ -42,7 +45,7 @@ import type { LocalServer } from '../pipeline/serve.ts';
 import { appUrl } from '../pipeline/steps.ts';
 import { writeJson } from '../pipeline/sites.ts';
 import { usageGate, UsageLimitError } from '../pipeline/usage-limit.ts';
-import { checkMise, CONTRACT_DIR, installMissingExactPins, materializeMissingAppJson, readAppJson, ServeFailure, startServer, staticDir, stopStrays, type AppHost, type AppJson, type AppSpec, type MiseInstall } from './apps.ts';
+import { checkMise, CONTRACT_DIR, installMissingExactPins, materializeMissingAppJson, readAppJson, runInstallScript, ServeFailure, startServer, staticDir, stopStrays, type AppHost, type AppJson, type AppSpec, type MiseInstall } from './apps.ts';
 import { harvestMiseToCache, sharedCacheRoot } from './cache.ts';
 import { checkoutDir, recordDir, type ReposConfig, type RepoEntry } from './frame.ts';
 import { formatPreflightSummary, pruneStaticCheckout, runPreflight } from './preflight.ts';
@@ -164,6 +167,17 @@ export interface VerifyOptions {
   keepServer?: boolean;
 }
 
+type VerifyResult = {
+  v: Verification;
+  app?: AppJson;
+  tools?: Record<string, string>;
+  serverBase?: string;
+  installed?: string[];
+  materialized?: boolean;
+  serveFailure?: boolean;
+  ranInstall?: boolean;
+};
+
 /** Check the contract and load the entry page the way exploration and labeling will. */
 export async function verifySetup(
   r: RepoEntry,
@@ -173,68 +187,99 @@ export async function verifySetup(
   server: LocalServer,
   previewFile?: string,
   opts?: VerifyOptions,
-): Promise<{ v: Verification; app?: AppJson; tools?: Record<string, string>; serverBase?: string; installed?: string[]; materialized?: boolean; serveFailure?: boolean }> {
+): Promise<VerifyResult> {
   // Do the reliable half before the offline check: install exact pins, and write
-  // app.json when the serve files are already there. A repo that still cannot
-  // be served fails below, on readAppJson or on the page load.
+  // app.json when the serve files are already there. When the contract still
+  // cannot serve, run the agent's install.sh and read the contract again.
   const pinned: MiseInstall = await installMissingExactPins(checkout);
   const materialized = materializeMissingAppJson(checkout);
-  const { app, problems, serveFailure } = readAppJson(checkout);
+  const harness: { installed?: string[]; materialized?: boolean; ranInstall?: boolean } = {
+    ...(pinned.specs.length ? { installed: pinned.specs } : {}),
+    ...(materialized ? { materialized: true } : {}),
+  };
+  let read = readAppJson(checkout);
+  let ranInstall = false;
+  const installOnce = async () => {
+    if (ranInstall) return undefined;
+    const result = await runInstallScript(checkout, { sandbox: cfg.setup.sandbox, timeoutSeconds: Math.max(cfg.setup.startupSeconds, 600) });
+    if (!result.ran) return undefined;
+    ranInstall = true;
+    harness.ranInstall = true;
+    read = readAppJson(checkout);
+    return result.error;
+  };
+  if (read.serveFailure) {
+    const installError = await installOnce();
+    if (installError) {
+      const mise = await checkMise(checkout);
+      return { v: failed([installError]), app: read.app, tools: mise.tools, ...(pinned.specs.length ? { installed: pinned.specs } : {}), ...(materialized ? { materialized: true } : {}), ranInstall: true, serveFailure: true };
+    }
+  }
+  const { app, problems, serveFailure } = read;
   const mise = await checkMise(checkout);
   problems.push(...mise.problems);
   if (pinned.error && mise.problems.some((p) => p.includes('not installed'))) {
     problems.push(`harness \`mise --no-config --no-hooks install ${pinned.specs.join(' ')}\` failed: ${pinned.error}`);
   }
   const tools = mise.tools;
-  const harness = {
-    ...(pinned.specs.length ? { installed: pinned.specs } : {}),
-    ...(materialized ? { materialized: true } : {}),
-  };
-  const blocked = (why: ServeFailure) => ({ v: failed([why.message]), app, tools, ...harness, serveFailure: true });
-  if (!app || problems.length) return { v: failed(problems), app, tools, ...harness, ...(serveFailure ? { serveFailure: true } : {}) };
-  if (app.mode === 'static') {
+  const blocked = (why: ServeFailure) => ({ v: failed([why.message]), app, tools, ...harness, serveFailure: true as const });
+  const serveStatic = async (ready: AppJson): Promise<VerifyResult> => {
     const base = server.mount(`verify-${r.slug}`, staticDir(checkout));
     try {
-      return { v: await inspectUrl(browser, appUrl(base, app.entry), previewFile), app, tools, ...harness };
+      return { v: await inspectUrl(browser, appUrl(base, ready.entry), previewFile), app: ready, tools, ...harness };
     } finally {
       server.unmount(`verify-${r.slug}`);
     }
-  }
-  // The agent cannot stop servers it backgrounded (see stopStrays); clear the app's port for it.
-  await stopStrays(checkout, r.port).catch(() => []);
-  const spec: AppSpec = { slug: r.slug, mode: 'server', checkout, port: r.port };
-  if (opts?.apps) {
-    let base: string;
-    try {
-      base = await opts.apps.acquire(spec);
-    } catch (e) {
-      if (e instanceof ServeFailure) return blocked(e);
-      return { v: failed([(e as Error).message]), app, tools, ...harness };
-    }
-    let keep = false;
-    try {
-      const v = await inspectUrl(browser, appUrl(base, app.entry), previewFile);
-      if (v.ok && opts.keepServer) {
-        keep = true;
-        return { v, app, tools, serverBase: base, ...harness };
+  };
+  const serveServer = async (ready: AppJson, recover: boolean): Promise<VerifyResult> => {
+    await stopStrays(checkout, r.port).catch(() => []);
+    const spec: AppSpec = { slug: r.slug, mode: 'server', checkout, port: r.port };
+    if (opts?.apps) {
+      let base: string;
+      try {
+        base = await opts.apps.acquire(spec);
+      } catch (e) {
+        if (e instanceof ServeFailure) return recover ? afterServeFailure(e) : blocked(e);
+        return { v: failed([(e as Error).message]), app: ready, tools, ...harness };
       }
-      return { v, app, tools, ...harness };
-    } finally {
-      if (!keep) await opts.apps.release(spec);
+      let keep = false;
+      try {
+        const v = await inspectUrl(browser, appUrl(base, ready.entry), previewFile);
+        if (v.ok && opts.keepServer) {
+          keep = true;
+          return { v, app: ready, tools, serverBase: base, ...harness };
+        }
+        return { v, app: ready, tools, ...harness };
+      } finally {
+        if (!keep) await opts.apps.release(spec);
+      }
     }
-  }
-  let s;
-  try {
-    s = await startServer(spec, { sandbox: cfg.setup.sandbox, startupSeconds: cfg.setup.startupSeconds });
-  } catch (e) {
-    if (e instanceof ServeFailure) return blocked(e);
-    return { v: failed([(e as Error).message]), app, tools, ...harness };
-  }
-  try {
-    return { v: await inspectUrl(browser, appUrl(s.url, app.entry), previewFile), app, tools, ...harness };
-  } finally {
-    await s.stop();
-  }
+    let s;
+    try {
+      s = await startServer(spec, { sandbox: cfg.setup.sandbox, startupSeconds: cfg.setup.startupSeconds });
+    } catch (e) {
+      if (e instanceof ServeFailure) return recover ? afterServeFailure(e) : blocked(e);
+      return { v: failed([(e as Error).message]), app: ready, tools, ...harness };
+    }
+    try {
+      return { v: await inspectUrl(browser, appUrl(s.url, ready.entry), previewFile), app: ready, tools, ...harness };
+    } finally {
+      await s.stop();
+    }
+  };
+  const afterServeFailure = async (why: ServeFailure): Promise<VerifyResult> => {
+    if (ranInstall) return blocked(why);
+    const installError = await installOnce();
+    if (!ranInstall) return blocked(why);
+    if (installError) return { v: failed([installError]), app: read.app, tools, ...harness, serveFailure: true as const };
+    const again = read;
+    if (!again.app || again.problems.length || again.serveFailure) return blocked(why);
+    if (again.app.mode === 'static') return serveStatic(again.app);
+    return serveServer(again.app, false);
+  };
+  if (!app || problems.length) return { v: failed(problems), app, tools, ...harness, ...(serveFailure ? { serveFailure: true } : {}) };
+  if (app.mode === 'static') return serveStatic(app);
+  return serveServer(app, true);
 }
 
 export interface SetupJob {
@@ -398,6 +443,7 @@ export async function setupRepo(job: SetupJob): Promise<SetupRecord> {
     heldServerBase = res.serverBase;
     if (res.installed?.length) log({ type: 'harness', text: `mise install ${res.installed.join(' ')}` });
     if (res.materialized) log({ type: 'harness', text: 'wrote .ui-capture/app.json from start.sh or out/index.html already in the checkout' });
+    if (res.ranInstall) log({ type: 'harness', text: 'ran .ui-capture/install.sh because the contract did not serve' });
     log({ type: 'verification', round, mode: app?.mode, tools, ...verification });
   };
 

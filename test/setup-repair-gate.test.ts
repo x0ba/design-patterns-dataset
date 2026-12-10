@@ -10,6 +10,7 @@ import { launchBrowser } from '../src/pipeline/capture.ts';
 import { startLocalServer } from '../src/pipeline/serve.ts';
 import { P } from '../src/paths.ts';
 import { readReposConfig, type RepoEntry } from '../src/repos/frame.ts';
+import { claudeSandboxProblem } from '../src/repos/sandbox.ts';
 import { git, setupRepo } from '../src/repos/setup.ts';
 
 const hasBrowser = fs.existsSync(chromium.executablePath());
@@ -83,7 +84,7 @@ for await (const line of rl) {
 `;
 }
 
-test('mechanical setup failures do not open another coding turn', { timeout: 180_000 }, async (t) => {
+test('mechanical setup failures do not open another coding turn', { skip: claudeSandboxProblem(), timeout: 180_000 }, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mech-gate-'));
   const work = path.join(root, 'src');
   const bare = path.join(root, 'origin.git');
@@ -192,7 +193,7 @@ test('mechanical setup failures do not open another coding turn', { timeout: 180
   });
 });
 
-test('a blank page still gets a repair turn', { skip: !hasBrowser && 'no Playwright browser installed', timeout: 120_000 }, async () => {
+test('a blank page still gets a repair turn', { skip: claudeSandboxProblem() || (!hasBrowser && 'no Playwright browser installed'), timeout: 120_000 }, async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mech-blank-'));
   const work = path.join(root, 'src');
   const bare = path.join(root, 'origin.git');
