@@ -27,19 +27,23 @@ echo "mise: $(mise --version)"
 echo "claude: $(claude --version)"
 echo "git-lfs: $(git lfs version)"
 
-node_major="$(node -v | sed 's/^v//' | cut -d. -f1)"
-if [ "$node_major" != 26 ]; then
-  echo "node is $(node -v), mise.toml pins 26" >&2
+expected_node="$(sed -n 's/^node = "\([^"]*\)"/\1/p' mise.toml | head -n 1)"
+expected_pnpm="$(sed -n 's/^pnpm = "\([^"]*\)"/\1/p' mise.toml | head -n 1)"
+if [ -z "$expected_node" ] || [ -z "$expected_pnpm" ]; then
+  echo "mise.toml must pin node and pnpm" >&2
   exit 1
 fi
 
-case "$(pnpm -v)" in
-  12.28.0) ;;
-  *)
-    echo "pnpm is $(pnpm -v); mise.toml and package.json pin 12.28.0" >&2
-    exit 1
-    ;;
-esac
+node_major="$(node -v | sed 's/^v//' | cut -d. -f1)"
+if [ "$node_major" != "${expected_node%%.*}" ]; then
+  echo "node is $(node -v), mise.toml pins ${expected_node}" >&2
+  exit 1
+fi
+
+if [ "$(pnpm -v)" != "$expected_pnpm" ]; then
+  echo "pnpm is $(pnpm -v); mise.toml pins ${expected_pnpm}" >&2
+  exit 1
+fi
 
 node --input-type=module -e '
 import { spawnSync } from "node:child_process";
