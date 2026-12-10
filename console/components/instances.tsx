@@ -5,7 +5,7 @@ import { Drawer, DrawerClose, DrawerContent, DrawerTitle } from '@ui-sdk/react/d
 import { Toggle, ToggleGroup } from '@ui-sdk/react/toggle';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { BBox, Instance, InstanceSummary } from '@/lib/data';
 import { codebookHref, enc, INSTANCE_PAGE_SIZE, plural, siteHref } from '@/lib/format';
 import { DimList } from './dim-list';
@@ -34,6 +34,17 @@ export function Instances({ entry, kids, instances, summary, defs }: {
   const [all, setAll] = useUrlState('all', params.get('all') ?? '');
   const [remote, setRemote] = useState<Instance[] | null>(null);
   const [loadError, setLoadError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const retry = () => setAttempt((n) => n + 1);
+  // router.refresh() keeps this state. A new server list replaces the fetched copy.
+  const serverList = useRef(instances);
+  if (serverList.current !== instances) {
+    serverList.current = instances;
+    if (remote !== null || loadError) {
+      setRemote(null);
+      setLoadError(false);
+    }
+  }
 
   const source = remote ?? instances;
   const counts = useMemo(() => {
@@ -59,7 +70,7 @@ export function Instances({ entry, kids, instances, summary, defs }: {
       .then((body) => { if (live) setRemote(body.instances); })
       .catch(() => { if (live) setLoadError(true); });
     return () => { live = false; };
-  }, [needsRemote, entry.id]);
+  }, [needsRemote, entry.id, attempt]);
 
   const shown = source.filter((i) => !filter || i.pattern === filter);
   const page = all ? shown : shown.slice(0, INSTANCE_PAGE_SIZE);
@@ -148,25 +159,25 @@ export function Instances({ entry, kids, instances, summary, defs }: {
               <p className="center"><Button className="button" onClick={() => setAll('1')}>Show All {fullCount}</Button></p>
             ) : null}
             {needsRemote && !loadError ? <p className="center small muted">Loading instances…</p> : null}
-            {loadError ? <p className="center small err">Couldn’t load the rest of the instances.</p> : null}
+            {loadError ? <p className="center small err">Couldn’t load the rest of the instances. <Button className="button" onClick={retry}>Retry</Button></p> : null}
           </>
         ) : fullCount > 0 ? (
           loadError
-            ? <p className="center small err">Couldn’t load the rest of the instances.</p>
+            ? <p className="center small err">Couldn’t load the rest of the instances. <Button className="button" onClick={retry}>Retry</Button></p>
             : <p className="center small muted">Loading instances…</p>
         ) : <p className="muted small">No labeled instances yet{filter ? <> of <span className="mono">{filter}</span></> : null}. They appear here once a site’s consensus includes {filter ? 'it' : 'this entry'}.</p>}
       </section>
 
       <Drawer open={!!selected} onOpenChange={(open) => { if (!open) setSel(''); }} side="right" modal={false}>
         <DrawerContent className="drawer" initialFocus="none">
-          {selected ? <ElementDetail i={selected} def={defs[selected.pattern]} pending={needsRemote} /> : null}
+          {selected ? <ElementDetail i={selected} def={defs[selected.pattern]} pending={needsRemote && !loadError} failed={loadError} onRetry={retry} /> : null}
         </DrawerContent>
       </Drawer>
     </>
   );
 }
 
-function ElementDetail({ i, def, pending }: { i: Instance; def?: { name: string; level: string; parent?: string; dims: DimDef[] }; pending?: boolean }) {
+function ElementDetail({ i, def, pending, failed, onRetry }: { i: Instance; def?: { name: string; level: string; parent?: string; dims: DimDef[] }; pending?: boolean; failed?: boolean; onRetry?: () => void }) {
   const [hl, setHl] = useState<BBox | null>(null);
   const b = i.bbox;
   const known = new Set(def?.dims.map((d) => d.id));
@@ -229,8 +240,8 @@ function ElementDetail({ i, def, pending }: { i: Instance; def?: { name: string;
         </>
       ) : null}
 
-      <h3>Evidence <span className="h-note">{pending ? '' : i.evidence.length}</span></h3>
-      {pending ? <p className="small muted">Loading details…</p> : i.evidence.length ? (
+      <h3>Evidence <span className="h-note">{pending || failed ? '' : i.evidence.length}</span></h3>
+      {pending ? <p className="small muted">Loading details…</p> : failed ? <p className="small err">Couldn’t load the details. <Button className="button" onClick={onRetry}>Retry</Button></p> : i.evidence.length ? (
         <ul className="evidence">
           {i.evidence.map((ev, n) => (
             <li key={n}>
