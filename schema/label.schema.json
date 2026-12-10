@@ -26,7 +26,7 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["ref", "width", "height"],
-          "description": "(harness) Bounding boxes everywhere in this file are in these pixels.",
+          "description": "(harness) Rectangles and polygon points everywhere in this file are in these pixels.",
           "properties": {
             "ref": { "type": "string" },
             "width": { "type": "integer" },
@@ -61,12 +61,14 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "role", "label", "bbox", "patterns"],
+        "required": ["id", "role", "label", "patterns"],
+        "anyOf": [{ "required": ["geometry"] }, { "required": ["bbox"] }],
         "properties": {
           "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "description": "Unique within this label, e.g. 'header', 'pricing-table'." },
           "role": { "type": "string", "description": "Short role name, e.g. header, hero, feature-grid, stats-strip, footer, sidebar." },
           "label": { "type": "string", "description": "One-line description of what is in it." },
-          "bbox": { "$ref": "#/$defs/bbox" },
+          "geometry": { "$ref": "#/$defs/regionGeometry", "description": "The region shape. Same union as a manual label. Omit this and send bbox for an older rectangle-only label." },
+          "bbox": { "$ref": "#/$defs/bbox", "description": "Legacy rectangle. Readers treat it as geometry kind rect. New labels use geometry." },
           "patterns": { "type": "array", "items": { "type": "string" }, "description": "Codebook ids that appear inside this region. Every id must also be in `patterns` with status present or uncertain." }
         }
       }
@@ -89,7 +91,8 @@
               "additionalProperties": false,
               "minProperties": 1,
               "properties": {
-                "bbox": { "$ref": "#/$defs/bbox" },
+                "bbox": { "$ref": "#/$defs/bbox", "description": "Legacy rectangle. Readers treat it as geometry kind rect." },
+                "geometry": { "$ref": "#/$defs/regionGeometry" },
                 "region": { "type": "string", "description": "Region id this instance sits in." },
                 "quote": { "type": "string", "description": "Verbatim text from the page." },
                 "note": { "type": "string", "description": "What in this box supports the match." }
@@ -188,13 +191,42 @@
     },
     "bbox": {
       "type": "object", "additionalProperties": false, "required": ["x", "y", "width", "height"],
-      "description": "Screenshot pixels, origin top-left of the full-page screenshot.",
+      "description": "Screenshot pixels, origin top-left of the full-page screenshot. Legacy rectangle.",
       "properties": {
         "x": { "type": "number", "minimum": 0 },
         "y": { "type": "number", "minimum": 0 },
         "width": { "type": "number", "exclusiveMinimum": 0 },
         "height": { "type": "number", "exclusiveMinimum": 0 }
       }
+    },
+    "regionGeometry": {
+      "description": "One region shape. kind rect is an axis-aligned box. kind polygon is the outline from polygon clicks or a simplified freehand lasso. A bare {x,y,width,height} is accepted by the parser and stored as kind rect. A later mask would be another kind.",
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false, "required": ["kind", "x", "y", "width", "height"],
+          "properties": {
+            "kind": { "const": "rect" },
+            "x": { "type": "number", "minimum": 0 },
+            "y": { "type": "number", "minimum": 0 },
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["kind", "points"],
+          "properties": {
+            "kind": { "const": "polygon" },
+            "points": {
+              "type": "array", "minItems": 3, "maxItems": 64,
+              "description": "Screenshot pixels. Do not repeat the first point. The ring closes from the last point to the first.",
+              "items": {
+                "type": "object", "additionalProperties": false, "required": ["x", "y"],
+                "properties": { "x": { "type": "number" }, "y": { "type": "number" } }
+              }
+            }
+          }
+        }
+      ]
     },
     "domain": {
       "enum": [

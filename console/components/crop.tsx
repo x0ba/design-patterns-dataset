@@ -1,4 +1,4 @@
-import type { BBox } from '@/lib/data';
+import type { BBox, RegionGeometry } from '@/lib/data';
 
 export interface Shot { screenshot: string | null; lfs?: boolean; width?: number; height?: number; title: string }
 
@@ -6,7 +6,7 @@ export interface Shot { screenshot: string | null; lfs?: boolean; width?: number
  * An SVG crop of a full-page screenshot around `bbox`, with the box outlined.
  * Children draw on top, in screenshot coordinates.
  */
-export function Crop({ shot, bbox, size = 'sm', children }: { shot: Shot; bbox: BBox | null; size?: 'sm' | 'lg'; children?: React.ReactNode }) {
+export function Crop({ shot, bbox, geometry, size = 'sm', children }: { shot: Shot; bbox: BBox | null; geometry?: RegionGeometry; size?: 'sm' | 'lg'; children?: React.ReactNode }) {
   if (shot.lfs) {
     return <div className="crop crop-empty" data-size={size}>Screenshot not pulled. Run <code>git lfs pull</code></div>;
   }
@@ -21,7 +21,9 @@ export function Crop({ shot, bbox, size = 'sm', children }: { shot: Shot; bbox: 
   return (
     <svg className="crop" data-size={size} viewBox={`${x} ${y} ${w} ${h}`} preserveAspectRatio="xMidYMid meet" role="img" aria-label={`Crop of ${shot.title}`} style={{ '--sw': sw } as React.CSSProperties}>
       <image href={shot.screenshot} width={shot.width} height={shot.height} />
-      <rect className="crop-box" x={bbox.x} y={bbox.y} width={bbox.width} height={bbox.height} strokeWidth={sw} />
+      {geometry?.kind === 'polygon'
+        ? <polygon className="crop-box" points={geometry.points.map((p) => `${p.x},${p.y}`).join(' ')} strokeWidth={sw} />
+        : <rect className="crop-box" x={bbox.x} y={bbox.y} width={bbox.width} height={bbox.height} strokeWidth={sw} />}
       {children}
     </svg>
   );

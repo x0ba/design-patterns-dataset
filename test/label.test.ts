@@ -36,7 +36,7 @@ test('codebook cross-checks', () => {
   assert.match(e, /dims\.hologram is not a sub-dimension/);
   assert.match(e, /"glass" is not a value of card\.style/);
   assert.match(e, /"crad" is not a codebook id \(did you mean card/);
-  assert.match(e, /needs at least one evidence item with a bbox/);
+  assert.match(e, /needs at least one evidence item with a bbox or geometry/);
   assert.match(e, /requires a rationale/);
   assert.match(e, /extends past the 1440x3000 screenshot/);
 });
@@ -48,6 +48,26 @@ test('region/pattern consistency', () => {
   const e = validateLabel(l, codebook).errors.join('\n');
   assert.match(e, /pattern "tabs" is not in patterns/);
   assert.match(e, /region "nav" is not a region id/);
+});
+
+test('a polygon region validates and a bare rect is stored as kind rect', () => {
+  const l = good();
+  l.regions[0] = {
+    id: 'mark', role: 'hero', label: 'Slanted mark', patterns: ['card'],
+    geometry: { kind: 'polygon', points: [{ x: 40, y: 80 }, { x: 400, y: 40 }, { x: 400, y: 500 }, { x: 40, y: 500 }] },
+  };
+  l.patterns[0].evidence[0] = { geometry: { x: 40, y: 640, width: 320, height: 420 } as any, region: 'mark', quote: 'Wool Runner' };
+  const r = validateLabel(l, codebook);
+  assert.deepEqual(r.errors, []);
+  assert.equal(l.patterns[0].evidence[0].geometry?.kind, 'rect');
+});
+
+test('a polygon outside the screenshot is rejected', () => {
+  const l = good();
+  l.regions[0].geometry = { kind: 'polygon', points: [{ x: 0, y: 0 }, { x: 2000, y: 0 }, { x: 0, y: 40 }] };
+  delete l.regions[0].bbox;
+  const e = validateLabel(l, codebook).errors.join('\n');
+  assert.match(e, /outside the 1440x3000 screenshot/);
 });
 
 test('model-facing schema has no harness fields and no $refs', () => {

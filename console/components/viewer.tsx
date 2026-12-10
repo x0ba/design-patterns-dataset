@@ -4,15 +4,17 @@ import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } fro
 import { Toggle, ToggleGroup } from '@ui-sdk/react/toggle';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { useMemo, useRef, useState } from 'react';
-import type { BBox, Evidence, Label, SiteDetail } from '@/lib/data';
-import { codebookHref, dimText, fmt, plural } from '@/lib/format';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { BBox, Evidence, Label, RegionGeometry, SiteDetail } from '@/lib/data';
+import { codebookHref, dimText, enc, fmt, plural } from '@/lib/format';
+import { geometryArea, geometryBounds, geometryHits, regionGeometry } from '../../src/pipeline/geometry.ts';
 import { useUrlState } from '@/lib/use-url-state';
 import { DimList } from './dim-list';
+import { RegionDraw, type DrawnRegion } from './region-draw';
 import { Score } from './score';
 
 interface ViewPattern { id: string; status: string; confidence: number; support?: number; raters?: number; dims?: Record<string, string | string[]>; ties?: string[]; rationale?: string; evidence: Evidence[] }
-interface ViewRegion { id: string; role?: string; label?: string; bbox: BBox; patterns: string[] }
+interface ViewRegion { id: string; role?: string; label?: string; bbox: BBox; geometry?: RegionGeometry; patterns: string[] }
 interface View {
   regions: ViewRegion[];
   patterns: ViewPattern[];
@@ -22,7 +24,15 @@ interface View {
   label?: Label;
 }
 
-interface Box { k: string; kind: 'r' | 'p'; id: string; i: number; bbox: BBox }
+interface Box { k: string; kind: 'r' | 'p'; id: string; i: number; bbox: BBox; geometry?: RegionGeometry }
+
+function placedRegions(regions: { id: string; role?: string; label?: string; bbox?: BBox; geometry?: RegionGeometry; patterns?: string[] }[]): ViewRegion[] {
+  return regions.flatMap((r) => {
+    const geometry = regionGeometry(r);
+    if (!geometry) return [];
+    return [{ id: r.id, role: r.role, label: r.label, bbox: geometryBounds(geometry), geometry, patterns: r.patterns ?? [] }];
+  });
+}
 
 const DEFAULT_SHOW = 'regions,patterns';
 
@@ -31,7 +41,7 @@ function viewOf(d: SiteDetail, source: string): View | null {
     const c = d.consensus;
     const ref = Object.values(d.labels)[0];
     return {
-      regions: ref?.regions ?? [],
+      regions: placedRegions(ref?.regions ?? []),
       patterns: c.patterns.filter((p) => p.status !== 'absent').map((p) => ({ ...p, evidence: p.evidence ?? [] })),
       aesthetics: Object.fromEntries(Object.entries(c.aesthetics).map(([k, v]) => [k, v.value])),
       structure: { density: c.structure.density.value },
@@ -40,32 +50,53 @@ function viewOf(d: SiteDetail, source: string): View | null {
   }
   const l = d.labels[source];
   if (!l) return null;
-  return { regions: l.regions, patterns: l.patterns, aesthetics: l.aesthetics, structure: l.structure, consensus: false, label: l };
+  return { regions: placedRegions(l.regions), patterns: l.patterns, aesthetics: l.aesthetics, structure: l.structure, consensus: false, label: l };
 }
 
 export function Viewer({ d, levels }: { d: SiteDetail; levels: Record<string, string> }) {
   const params = useSearchParams();
-  const sources = [...(d.consensus ? ['consensus'] : []), ...Object.keys(d.labels)];
+  const sources = [...(d.consensus ? ['consensus'] : []), ...Object.keys(d.labels), ...(d.manualRegions.length ? ['manual'] : [])];
   const [src, setSrc] = useUrlState('source', params.get('source') ?? '');
   const source = sources.includes(src) ? src : sources[0];
   const [showParam, setShowParam] = useUrlState('show', params.get('show') ?? '');
   const show = (showParam || DEFAULT_SHOW).split(',').filter((x) => x && x !== 'none');
-  const v = source ? viewOf(d, source) : null;
+  const v = source === 'manual'
+    ? { regions: placedRegions(d.manualRegions), patterns: [], aesthetics: {}, structure: {}, consensus: false }
+    : source ? viewOf(d, source) : null;
 
   const W: number = d.meta?.screenshot?.width ?? 1;
   const H: number = d.meta?.screenshot?.height ?? 1;
   const [hot, setHot] = useState<string | null>(null);
   const [tip, setTip] = useState<{ x: number; y: number; box: Box } | null>(null);
   const shot = useRef<HTMLDivElement>(null);
+  const [draw, setDraw] = useUrlState('draw', params.get('draw') ?? '');
+  const tool = draw === 'polygon' || draw === 'lasso' ? draw : '';
+  const [snapParam, setSnapParam] = useUrlState('snap', params.get('snap') ?? '');
+  const snap = snapParam !== '0';
+  const [elements, setElements] = useState<{ id: string; bbox: BBox }[]>([]);
+  const [drawn, setDrawn] = useState<DrawnRegion[]>([]);
+
+  useEffect(() => {
+    let live = true;
+    fetch(`/files/dataset/${enc(d.batch)}/sites/${enc(d.slug)}/capture/elements.json`)
+      .then((r) => (r.ok ? r.json() : []))
+      .then((xs) => { if (live && Array.isArray(xs)) setElements(xs.filter((e) => e?.id && e.bbox)); })
+      .catch(() => { if (live) setElements([]); });
+    return () => { live = false; };
+  }, [d.batch, d.slug]);
 
   const boxes = useMemo(() => {
     const out: Box[] = [];
     if (!v) return out;
-    if (show.includes('regions')) for (const r of v.regions) out.push({ k: `r:${r.id}`, kind: 'r', id: r.id, i: 0, bbox: r.bbox });
+    if (show.includes('regions')) for (const r of v.regions) out.push({ k: `r:${r.id}`, kind: 'r', id: r.id, i: 0, bbox: r.bbox, geometry: r.geometry });
     if (show.includes('patterns')) {
       for (const p of v.patterns) {
         if (p.status === 'absent') continue;
-        p.evidence.forEach((e, i) => { if (e.bbox) out.push({ k: `p:${p.id}`, kind: 'p', id: p.id, i, bbox: e.bbox }); });
+        p.evidence.forEach((e, i) => {
+          const geometry = regionGeometry(e);
+          if (!geometry) return;
+          out.push({ k: `p:${p.id}`, kind: 'p', id: p.id, i, bbox: geometryBounds(geometry), geometry });
+        });
       }
     }
     return out;
@@ -88,9 +119,9 @@ export function Viewer({ d, levels }: { d: SiteDetail; levels: Record<string, st
     const r = shot.current!.getBoundingClientRect();
     const x = ((e.clientX - r.left) / r.width) * W;
     const y = ((e.clientY - r.top) / r.height) * H;
-    const under = boxes.filter((b) => x >= b.bbox.x && x <= b.bbox.x + b.bbox.width && y >= b.bbox.y && y <= b.bbox.y + b.bbox.height);
+    const under = boxes.filter((b) => (b.geometry ? geometryHits(b.geometry, { x, y }) : x >= b.bbox.x && x <= b.bbox.x + b.bbox.width && y >= b.bbox.y && y <= b.bbox.y + b.bbox.height));
     if (!under.length) { setHot(null); setTip(null); return; }
-    under.sort((a, b) => a.bbox.width * a.bbox.height - b.bbox.width * b.bbox.height);
+    under.sort((a, b) => (a.geometry && b.geometry ? geometryArea(a.geometry) - geometryArea(b.geometry) : a.bbox.width * a.bbox.height - b.bbox.width * b.bbox.height));
     setHot(under[0].k);
     setTip({ x: e.clientX, y: e.clientY, box: under[0] });
   };
@@ -137,7 +168,7 @@ export function Viewer({ d, levels }: { d: SiteDetail; levels: Record<string, st
             {sources.length ? (
               <SegmentedControl className="segmented" aria-label="Label source" value={source} onValueChange={(x) => x && setSrc(x === sources[0] ? '' : x)}>
                 <SegmentedControlIndicator className="segmented-indicator" />
-                {sources.map((s) => <SegmentedControlItem key={s} value={s} className="segmented-item">{s === 'consensus' ? 'Consensus' : s}</SegmentedControlItem>)}
+                {sources.map((s) => <SegmentedControlItem key={s} value={s} className="segmented-item">{s === 'consensus' ? 'Consensus' : s === 'manual' ? 'Manual' : s}</SegmentedControlItem>)}
               </SegmentedControl>
             ) : <span className="muted">No labels yet</span>}
             <span className="spacer" />
@@ -152,16 +183,28 @@ export function Viewer({ d, levels }: { d: SiteDetail; levels: Record<string, st
               <Toggle value="patterns" className="toggle"><i className="key key-pattern" aria-hidden="true" />Patterns</Toggle>
               <Toggle value="tags" className="toggle">Labels</Toggle>
             </ToggleGroup>
+            <button type="button" className="toggle" aria-pressed={tool === 'polygon'} onClick={() => setDraw(tool === 'polygon' ? '' : 'polygon')}>Polygon</button>
+            <button type="button" className="toggle" aria-pressed={tool === 'lasso'} onClick={() => setDraw(tool === 'lasso' ? '' : 'lasso')}>Lasso</button>
+            <button type="button" className="toggle" aria-pressed={snap} disabled={tool !== 'lasso'} onClick={() => setSnapParam(snap ? '0' : '')}>Snap to elements</button>
+            {drawn.length ? <button type="button" className="toggle" onClick={() => setDrawn([])}>Clear</button> : null}
           </div>
-          <div className="shot" ref={shot} data-tags={show.includes('tags') || undefined} data-live-hold onPointerMove={onMove} onPointerLeave={() => { setHot(null); setTip(null); }}>
+          <div className="shot" ref={shot} data-tags={show.includes('tags') || undefined} data-live-hold onPointerMove={tool ? undefined : onMove} onPointerLeave={() => { setHot(null); setTip(null); }}>
             <img src={d.screenshot} width={W} height={H} alt={`Full-page screenshot of ${d.meta.title || d.slug}`} />
             <div className="overlay" aria-hidden="true">
+              <svg className="shape-layer" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
+                {boxes.map((b) => b.geometry?.kind === 'polygon' ? (
+                  <polygon key={`${b.k}/${b.i}`} points={b.geometry.points.map((p) => `${p.x},${p.y}`).join(' ')} data-kind={b.kind} data-hot={hot === b.k || undefined} data-dim={(hot && hot !== b.k) || undefined} />
+                ) : null)}
+              </svg>
               {boxes.map((b) => (
-                <div key={`${b.k}/${b.i}`} className="bx" data-kind={b.kind} data-k={b.k} data-hot={hot === b.k || undefined} data-dim={(hot && hot !== b.k) || undefined} style={pct(b.bbox)}>
+                <div key={`${b.k}/${b.i}`} className="bx" data-kind={b.kind} data-k={b.k} data-open={b.geometry?.kind === 'polygon' || undefined} data-hot={hot === b.k || undefined} data-dim={(hot && hot !== b.k) || undefined} style={pct(b.bbox)}>
                   <span className="bx-tag">{b.id}</span>
                 </div>
               ))}
             </div>
+            {tool ? (
+              <RegionDraw width={W} height={H} tool={tool} snap={snap} elements={elements} regions={drawn} onRegions={setDrawn} />
+            ) : null}
           </div>
         </div>
 
@@ -169,14 +212,31 @@ export function Viewer({ d, levels }: { d: SiteDetail; levels: Record<string, st
           {!v ? <p className="muted">No label from this source.</p> : (
             <>
               <p className="small muted side-note">
-                {v.consensus
-                  ? <>Majority vote across raters. Region boxes come from <span className="mono">{Object.keys(d.labels)[0] ?? 'no rater'}</span>.</>
+                {source === 'manual'
+                  ? <>Manual label. Each region is a rect or a polygon on <span className="mono">geometry</span>.</>
+                  : v.consensus
+                  ? <>Majority vote across raters. Region shapes come from <span className="mono">{Object.keys(d.labels)[0] ?? 'no rater'}</span>.</>
                   : <>
                       {v.label?.model?.name}
                       {v.label?.model && (v.label.model as any).servedBy?.some((m: string) => m !== v.label!.model.name) ? <span className="chip chip-warn">served by {(v.label.model as any).servedBy.join(', ')}</span> : null}
                       {' '}with codebook <span className="mono">{v.label?.codebookVersion}</span>, {(v.label?.model as any)?.turns ?? '?'} turns
                     </>}
               </p>
+              {drawn.length ? (
+                <section className="region">
+                  <h3>Drawn</h3>
+                  <ul className="plist">
+                    {drawn.map((r) => (
+                      <li key={r.id}>
+                        <span className="pitem">
+                          <span className="mono">{r.id}</span>
+                          <span className="small muted">{r.geometry.kind === 'polygon' ? `polygon, ${r.geometry.points.length} points` : `rect ${Math.round(r.geometry.width)}×${Math.round(r.geometry.height)}`}</span>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
               {v.regions.map((r) => (
                 <section key={r.id} className="region">
                   <h3>
