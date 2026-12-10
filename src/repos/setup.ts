@@ -13,10 +13,13 @@
 // sources and GitHub, credential dirs unreadable, and an allowlisted
 // environment (no exported tokens or keys). The session loads no
 // settings files from the checkout. When the agent stops, the harness checks
-// the contract it left in .ui-capture/ (src/repos/apps.ts): serves the static
-// build or starts start.sh itself (sandboxed, no network), and opens the entry
-// page at 1440×900. A missing or broken result goes back to the same session,
-// up to `repairRounds` times.
+// the contract it left in .ui-capture/ (src/repos/apps.ts). Before that check
+// fails the repo, it installs exact mise pins that are not installed yet
+// (without loading the checkout's mise hooks or backends) and, when start.sh
+// or out/index.html is already in the checkout, writes a missing app.json.
+// It then serves the static build or starts start.sh itself (sandboxed, no
+// network), and opens the entry page at 1440×900. A missing or broken result
+// goes back to the same session, up to `repairRounds` times.
 //
 // repos/<batch>/<slug>/
 //   setup.json              repo + commit, mode, entry, login, stubs, tool versions, verification, cost, change stats
@@ -39,7 +42,7 @@ import type { LocalServer } from '../pipeline/serve.ts';
 import { appUrl } from '../pipeline/steps.ts';
 import { writeJson } from '../pipeline/sites.ts';
 import { usageGate, UsageLimitError } from '../pipeline/usage-limit.ts';
-import { checkMise, CONTRACT_DIR, readAppJson, startServer, staticDir, stopStrays, type AppHost, type AppJson, type AppSpec } from './apps.ts';
+import { checkMise, CONTRACT_DIR, installMissingExactPins, materializeMissingAppJson, readAppJson, startServer, staticDir, stopStrays, type AppHost, type AppJson, type AppSpec, type MiseInstall } from './apps.ts';
 import { harvestMiseToCache, sharedCacheRoot } from './cache.ts';
 import { checkoutDir, recordDir, type ReposConfig, type RepoEntry } from './frame.ts';
 import { formatPreflightSummary, pruneStaticCheckout, runPreflight } from './preflight.ts';
@@ -120,7 +123,17 @@ I'll open it at ${VIEWPORT.width}×${VIEWPORT.height}.`;
 
 export function repairMessage(v: Verification, mode: string | undefined): string {
   const how = mode === 'server' ? `I ran ./${CONTRACT_DIR}/start.sh and opened the entry page` : mode === 'static' ? `I served ./${CONTRACT_DIR}/out from a plain static file server and opened the entry page` : 'I checked what you left';
-  return `${how} in Chrome at ${VIEWPORT.width}×${VIEWPORT.height}, and it isn't working:\n\n${v.problems.join('\n\n')}\n\nPlease fix it.`;
+  const lines = [`${how} in Chrome at ${VIEWPORT.width}×${VIEWPORT.height}, and it isn't working:`, '', v.problems.join('\n\n'), '', 'Please fix it.'];
+  // Only when the harness could not write the contract itself (no start.sh and no out/index.html).
+  if (v.problems.some((p) => p.includes(`${CONTRACT_DIR}/app.json is missing or not valid JSON`))) {
+    lines.push(
+      '',
+      `Write ./${CONTRACT_DIR}/app.json as valid JSON before anything else. ./${CONTRACT_DIR}/start.sh and ./${CONTRACT_DIR}/out/index.html are both missing, so create the one that serves this app (start.sh in the foreground on $PORT, or a production build at out/index.html), then write:`,
+      '{"mode":"server","entry":"/","login":null,"stubs":[],"notes":"how you set it up"}',
+      `Use "static" instead of "server" when the UI is the files in out/. Run \`node ./${CONTRACT_DIR}/check-contract.mjs\` and do not finish until it prints Contract check OK.`,
+    );
+  }
+  return lines.join('\n');
 }
 
 const failed = (problems: string[]): Verification => ({ ok: false, problems, pageErrors: [], consoleErrors: [], failedRequests: [], textChars: 0, visibleElements: 0, title: '' });
@@ -140,16 +153,28 @@ export async function verifySetup(
   server: LocalServer,
   previewFile?: string,
   opts?: VerifyOptions,
-): Promise<{ v: Verification; app?: AppJson; tools?: Record<string, string>; serverBase?: string }> {
+): Promise<{ v: Verification; app?: AppJson; tools?: Record<string, string>; serverBase?: string; installed?: string[]; materialized?: boolean }> {
+  // Do the reliable half before the offline check: install exact pins, and write
+  // app.json when the serve files are already there. A repo that still cannot
+  // be served fails below, on readAppJson or on the page load.
+  const pinned: MiseInstall = await installMissingExactPins(checkout);
+  const materialized = materializeMissingAppJson(checkout);
   const { app, problems } = readAppJson(checkout);
   const mise = await checkMise(checkout);
   problems.push(...mise.problems);
+  if (pinned.error && mise.problems.some((p) => p.includes('not installed'))) {
+    problems.push(`harness \`mise --no-config --no-hooks install ${pinned.specs.join(' ')}\` failed: ${pinned.error}`);
+  }
   const tools = mise.tools;
-  if (!app || problems.length) return { v: failed(problems), app, tools };
+  const harness = {
+    ...(pinned.specs.length ? { installed: pinned.specs } : {}),
+    ...(materialized ? { materialized: true } : {}),
+  };
+  if (!app || problems.length) return { v: failed(problems), app, tools, ...harness };
   if (app.mode === 'static') {
     const base = server.mount(`verify-${r.slug}`, staticDir(checkout));
     try {
-      return { v: await inspectUrl(browser, appUrl(base, app.entry), previewFile), app, tools };
+      return { v: await inspectUrl(browser, appUrl(base, app.entry), previewFile), app, tools, ...harness };
     } finally {
       server.unmount(`verify-${r.slug}`);
     }
@@ -162,16 +187,16 @@ export async function verifySetup(
     try {
       base = await opts.apps.acquire(spec);
     } catch (e) {
-      return { v: failed([(e as Error).message]), app, tools };
+      return { v: failed([(e as Error).message]), app, tools, ...harness };
     }
     let keep = false;
     try {
       const v = await inspectUrl(browser, appUrl(base, app.entry), previewFile);
       if (v.ok && opts.keepServer) {
         keep = true;
-        return { v, app, tools, serverBase: base };
+        return { v, app, tools, serverBase: base, ...harness };
       }
-      return { v, app, tools };
+      return { v, app, tools, ...harness };
     } finally {
       if (!keep) await opts.apps.release(spec);
     }
@@ -180,10 +205,10 @@ export async function verifySetup(
   try {
     s = await startServer(spec, { sandbox: cfg.setup.sandbox, startupSeconds: cfg.setup.startupSeconds });
   } catch (e) {
-    return { v: failed([(e as Error).message]), app, tools };
+    return { v: failed([(e as Error).message]), app, tools, ...harness };
   }
   try {
-    return { v: await inspectUrl(browser, appUrl(s.url, app.entry), previewFile), app, tools };
+    return { v: await inspectUrl(browser, appUrl(s.url, app.entry), previewFile), app, tools, ...harness };
   } finally {
     await s.stop();
   }
@@ -346,6 +371,8 @@ export async function setupRepo(job: SetupJob): Promise<SetupRecord> {
     app = res.app;
     tools = res.tools;
     heldServerBase = res.serverBase;
+    if (res.installed?.length) log({ type: 'harness', text: `mise install ${res.installed.join(' ')}` });
+    if (res.materialized) log({ type: 'harness', text: 'wrote .ui-capture/app.json from start.sh or out/index.html already in the checkout' });
     log({ type: 'verification', round, mode: app?.mode, tools, ...verification });
   };
 

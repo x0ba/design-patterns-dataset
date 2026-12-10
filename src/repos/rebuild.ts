@@ -172,7 +172,11 @@ export async function rebuildRepo(job: RebuildJob): Promise<RebuildRecord> {
   let brokenViews: RebuildRecord['brokenViews'];
   let patchBytes: number | undefined;
   const verify = async (round: number | string) => {
-    ({ v: verification, app } = await verifySetup(r, checkout, cfg, await job.browser(), job.server));
+    const res = await verifySetup(r, checkout, cfg, await job.browser(), job.server);
+    verification = res.v;
+    app = res.app;
+    if (res.installed?.length) log({ type: 'harness', text: `mise install ${res.installed.join(' ')}` });
+    if (res.materialized) log({ type: 'harness', text: 'wrote .ui-capture/app.json from start.sh or out/index.html already in the checkout' });
     log({ type: 'verification', round, mode: app?.mode, ...verification });
   };
   try {
