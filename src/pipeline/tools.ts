@@ -10,6 +10,7 @@ import type { BundleEntry, CodebookBundle } from '../codebook/bundle.ts';
 import { openPage, type CaptureMeta, type IndexedElement } from './capture.ts';
 import { replaySteps, type Step } from './steps.ts';
 import { validateLabel, type Label, type ModelLabel } from './label.ts';
+import { expandRepeatedInstances } from './siblings.ts';
 import { checkProposal, fileProposal, type ProposalInput } from './proposals.ts';
 import type { ImagePart, ToolResult, ToolSpec } from './provider.ts';
 
@@ -451,16 +452,25 @@ export class RaterTools {
     if (typeof m === 'string') { try { m = JSON.parse(m); } catch { return { text: 'label must be a JSON object', isError: true }; } }
     if (!m || typeof m !== 'object') return { text: 'label must be an object', isError: true };
     const label = this.complete(m);
-    const { errors, warnings } = validateLabel(label, this.ctx.codebook);
-    const report = [
+    const issues = validateLabel(label, this.ctx.codebook);
+    const reportOf = (errors: string[], warnings: string[]) => [
       errors.length ? `ERRORS (${errors.length}) — must fix:\n- ${errors.join('\n- ')}` : 'No errors.',
       warnings.length ? `WARNINGS (${warnings.length}) — review:\n- ${warnings.join('\n- ')}` : '',
     ].filter(Boolean).join('\n\n');
-    if (!submit) return { text: report, isError: errors.length > 0 };
-    if (errors.length) return { text: `Not submitted.\n\n${report}`, isError: true };
-    this.submitted = label;
-    this.ctx.onSubmit(label);
-    return { text: `Submitted. ${label.patterns.length} patterns, ${label.regions.length} regions.${warnings.length ? `\n\n${report}` : ''}`, stop: true };
+    if (!submit || issues.errors.length) {
+      const report = reportOf(issues.errors, issues.warnings);
+      if (!submit) return { text: report, isError: issues.errors.length > 0 };
+      return { text: `Not submitted.\n\n${report}`, isError: true };
+    }
+    const expanded = expandRepeatedInstances(label, this.elements);
+    const again = validateLabel(expanded, this.ctx.codebook);
+    const filed = again.errors.length ? label : expanded;
+    const warnings = (filed === expanded ? again : issues).warnings;
+    const report = reportOf([], warnings);
+    const filled = filed.patterns.reduce((n, p) => n + p.evidence.length, 0) - label.patterns.reduce((n, p) => n + p.evidence.length, 0);
+    this.submitted = filed;
+    this.ctx.onSubmit(filed);
+    return { text: `Submitted. ${filed.patterns.length} patterns, ${filed.regions.length} regions.${filled ? ` ${filled} repeated instances filled from the capture.` : ''}${warnings.length ? `\n\n${report}` : ''}`, stop: true };
   }
 
   private propose(input: ProposalInput): ToolResult {

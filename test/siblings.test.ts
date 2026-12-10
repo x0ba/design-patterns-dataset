@@ -95,6 +95,14 @@ test('polygon evidence is left in place and a rect geometry seeds the same expan
   assert.equal(after.patterns[0].evidence.length, cards.length);
   assert.equal((after.patterns[0].evidence[0] as { geometry?: { kind: string } }).geometry?.kind, 'rect');
   assert.ok(after.patterns[0].evidence.slice(1).every((e) => e.bbox && !('geometry' in e)));
+
+  const region = { id: 'grid', role: 'product-grid', label: 'Products', patterns: ['card'], geometry: { kind: 'rect', x: 0, y: 80, width: 1000, height: 200 } };
+  const stamped = expandRepeatedInstances(
+    label([card([{ bbox: { ...cards[0].bbox } }])], [region as unknown as Label['regions'][number]]),
+    cards,
+  );
+  assert.equal(stamped.patterns[0].evidence[0].region, undefined);
+  assert.ok(stamped.patterns[0].evidence.slice(1).every((e) => e.region === 'grid'));
 });
 
 test('the rater prompt asks for every repeated instance', () => {
