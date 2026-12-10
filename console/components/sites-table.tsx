@@ -42,12 +42,17 @@ export function SitesTable({ batch, raters, sites }: { batch: string; raters: st
   const [st, setSt] = useUrlState('state', params.get('state') ?? '');
   const [dis, setDis] = useUrlState('disagree', params.get('disagree') ?? '');
   const [sortParam, setSort] = useUrlState('sort', params.get('sort') ?? '');
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => {
+    const keys = new Set<string>();
+    for (const s of sites) if (s.app) keys.add(`${batch}/${s.app.id}`);
+    return keys;
+  });
 
   const desc = sortParam.startsWith('-');
   const sortKey = (sortParam.replace(/^-/, '') || null) as SortKey | null;
   const mixedSources = new Set(sites.map((s) => s.source)).size > 1;
   const cols = mixedSources ? 7 : 6;
+  const filtered = !!(q || st || dis);
 
   const items = useMemo(() => {
     const needle = q.toLowerCase();
@@ -129,7 +134,7 @@ export function SitesTable({ batch, raters, sites }: { batch: string; raters: st
 
   const groupRows = (g: Extract<Item, { kind: 'app' }>) => {
     const key = `${batch}/${g.app.id}`;
-    const isOpen = !collapsed.has(key);
+    const isOpen = filtered || !collapsed.has(key);
     const states: Record<string, number> = {};
     for (const s of g.sites) states[s.state] = (states[s.state] ?? 0) + 1;
     const scored = g.sites.filter((s) => s.agreement);
@@ -171,8 +176,6 @@ export function SitesTable({ batch, raters, sites }: { batch: string; raters: st
       </Fragment>
     );
   };
-
-  const filtered = !!(q || st || dis);
 
   return (
     <>
