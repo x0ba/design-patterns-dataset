@@ -76,6 +76,9 @@ export function claudeSandboxSettings(network: string[], home = os.homedir(), en
       // runtime downloads. Claude Code flags this as weaker isolation (trustd
       // as a low-bandwidth exfiltration path); the network allowlist still holds.
       enableWeakerNetworkIsolation: true,
+      // Docker and other nested user namespaces cannot write /proc/self/setgroups.
+      // Without this, every Bash command dies in apply-seccomp and the agent can only write files.
+      enableWeakerNestedSandbox: true,
     },
     // The file tools are not part of the Bash sandbox; keep them out of the same places.
     permissions: { deny: paths.map(rulePath).flatMap((d) => [`Read(${d}/**)`, `Read(${d})`]) },
@@ -197,7 +200,7 @@ export function runtimeEnv(checkout: string): Record<string, string> {
 const sbString = (s: string) => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 
 /** sandbox-exec profile: write only `writable` dirs, no reads of credential dirs, network to localhost only. */
-export function runtimeProfile(writable: string[], home = os.homedir()): string {
+export function runtimeProfile(writable: string[], home = os.homedir(), opts?: { network?: boolean }): string {
   const real = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
   const dirs = [...new Set(writable.flatMap((d) => [path.resolve(d), real(d)]))];
   const deny = [...new Set(denyReadPaths(real(home)).map(real))];
@@ -210,8 +213,8 @@ ${dirs.map((d) => `  (subpath ${sbString(d)})`).join('\n')}
   (regex #"^/dev/tty") (regex #"^/dev/fd/"))
 (deny file-read*
 ${deny.map((d) => `  (subpath ${sbString(d)})`).join('\n')})
-(deny network-outbound)
-(allow network-outbound (remote ip "localhost:*") (remote unix-socket))
+${opts?.network ? '' : `(deny network-outbound)
+(allow network-outbound (remote ip "localhost:*") (remote unix-socket))`}
 `;
 }
 
@@ -222,7 +225,7 @@ export const BWRAP = '/usr/bin/bwrap';
  * host's files read-only, `writable` dirs and `bridgeDir` read-write, a fresh
  * /tmp, credential dirs hidden, and its own network, pid and ipc namespaces.
  */
-export function bwrapArgs(writable: string[], bridgeDir: string, home = os.homedir()): string[] {
+export function bwrapArgs(writable: string[], bridgeDir: string, home = os.homedir(), opts?: { network?: boolean }): string[] {
   const real = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
   const args = ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp'];
   for (const d of new Set([...writable.map(real), real(bridgeDir)])) args.push('--bind', d, d);
@@ -232,7 +235,8 @@ export function bwrapArgs(writable: string[], bridgeDir: string, home = os.homed
     if (st.isDirectory()) args.push('--tmpfs', d);
     else args.push('--ro-bind', '/dev/null', d);
   }
-  args.push('--unshare-net', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--die-with-parent');
+  if (!opts?.network) args.push('--unshare-net');
+  args.push('--unshare-pid', '--unshare-ipc', '--unshare-uts', '--die-with-parent');
   return args;
 }
 

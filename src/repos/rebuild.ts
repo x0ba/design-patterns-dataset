@@ -34,7 +34,7 @@ import type { ExploreRecord } from './explore.ts';
 import { checkoutIn, recordDir, type ReposConfig, type RepoEntry } from './frame.ts';
 import { writeContractChecker } from './preflight.ts';
 import { claudeSandboxProblem, claudeSandboxSettings, findMise, setupEnv } from './sandbox.ts';
-import { clone, git, repairMessage, verifySetup, type SetupRecord } from './setup.ts';
+import { clone, git, nextRepair, verifySetup, type SetupRecord } from './setup.ts';
 
 const run = promisify(execFile);
 
@@ -168,6 +168,7 @@ export async function rebuildRepo(job: RebuildJob): Promise<RebuildRecord> {
   let session: CodingSessionOutcome | undefined;
   let scripted = false;
   let repairs = 0;
+  let serveFailure = false;
   let error: string | undefined;
   let brokenViews: RebuildRecord['brokenViews'];
   let patchBytes: number | undefined;
@@ -175,6 +176,7 @@ export async function rebuildRepo(job: RebuildJob): Promise<RebuildRecord> {
     const res = await verifySetup(r, checkout, cfg, await job.browser(), job.server);
     verification = res.v;
     app = res.app;
+    serveFailure = !!res.serveFailure;
     if (res.installed?.length) log({ type: 'harness', text: `mise install ${res.installed.join(' ')}` });
     if (res.materialized) log({ type: 'harness', text: 'wrote .ui-capture/app.json from start.sh or out/index.html already in the checkout' });
     log({ type: 'verification', round, mode: app?.mode, ...verification });
@@ -239,10 +241,9 @@ export async function rebuildRepo(job: RebuildJob): Promise<RebuildRecord> {
             onSessionId: (id) => { resumeSessionId = id; },
             onTurnEnd: async ({ round }) => {
               await verify(round);
-              if (verification!.ok || repairs >= cfg.setup.repairRounds) return undefined;
-              repairs++;
-              job.log?.(`  ${r.slug}: not working yet, repair ${repairs}/${cfg.setup.repairRounds}: ${verification!.problems[0].split('\n')[0]}`);
-              return repairMessage(verification!, app?.mode);
+              const step = nextRepair(verification!, app?.mode, repairs, cfg.setup.repairRounds, serveFailure, r.slug, job.log);
+              repairs = step.repairs;
+              return step.prompt;
             },
           });
           session = mergeSessionOutcomes(session, part);

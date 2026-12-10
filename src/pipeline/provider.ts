@@ -18,7 +18,7 @@ export interface ToolResult {
 }
 
 export interface AgentEvent {
-  type: 'request' | 'response' | 'tool_call' | 'tool_result' | 'nudge' | 'error';
+  type: 'prompt' | 'request' | 'response' | 'tool_call' | 'tool_result' | 'nudge' | 'error';
   turn: number;
   data?: unknown;
 }

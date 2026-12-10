@@ -39,4 +39,4 @@ Preconditions:
 - The row says `Done`. The record says `succeeded`.
 - A `codebook-validate` row that is already `Queued` or `Running` means Start did not create a new run. An older `Done` row still matches a wait for `Done`. Compare job ids.
 - Validate codebook usually finishes before `Stop` renders. This recipe does not prove cancel.
-- Output paths are only in the Storage section of `../SKILL.md`. An R2 migration in flight will change them.
+- The job record and its log stay in the local control directory named in Storage. Validate codebook has no batch, so it publishes nothing. Do not delete bucket objects.
