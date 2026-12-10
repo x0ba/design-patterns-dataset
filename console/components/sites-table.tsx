@@ -42,11 +42,7 @@ export function SitesTable({ batch, raters, sites }: { batch: string; raters: st
   const [st, setSt] = useUrlState('state', params.get('state') ?? '');
   const [dis, setDis] = useUrlState('disagree', params.get('disagree') ?? '');
   const [sortParam, setSort] = useUrlState('sort', params.get('sort') ?? '');
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => {
-    const keys = new Set<string>();
-    for (const s of sites) if (s.app) keys.add(`${batch}/${s.app.id}`);
-    return keys;
-  });
+  const [chosen, setChosen] = useState<Map<string, boolean>>(() => new Map());
 
   const desc = sortParam.startsWith('-');
   const sortKey = (sortParam.replace(/^-/, '') || null) as SortKey | null;
@@ -134,7 +130,7 @@ export function SitesTable({ batch, raters, sites }: { batch: string; raters: st
 
   const groupRows = (g: Extract<Item, { kind: 'app' }>) => {
     const key = `${batch}/${g.app.id}`;
-    const isOpen = filtered || !collapsed.has(key);
+    const isOpen = chosen.get(key) ?? filtered;
     const states: Record<string, number> = {};
     for (const s of g.sites) states[s.state] = (states[s.state] ?? 0) + 1;
     const scored = g.sites.filter((s) => s.agreement);
@@ -152,7 +148,7 @@ export function SitesTable({ batch, raters, sites }: { batch: string; raters: st
                 type="button"
                 className="disclosure"
                 aria-expanded={isOpen}
-                onClick={() => setCollapsed((c) => { const n = new Set(c); if (n.has(key)) n.delete(key); else n.add(key); return n; })}
+                onClick={() => setChosen((prev) => new Map(prev).set(key, !isOpen))}
               >
                 <span className="caret" aria-hidden="true" />
                 <span className="row-title">{g.app.name}</span>
