@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
+import { tempPath, writeFileAtomicSync } from '../atomic-fs.ts';
 import { expandHome, type ReposConfig } from './frame.ts';
 import { miseDir } from './sandbox.ts';
 
@@ -155,7 +156,7 @@ export function seedMiseFromCache(sharedRoot: string, checkout: string, tools: R
     if (!fs.existsSync(src)) continue;
     const dst = path.join(dstBase, dirName, version);
     if (fs.existsSync(dst)) { seeded.push(`${tool}@${version}`); continue; }
-    const tmpDst = `${dst}.tmp-${process.pid}-${Date.now()}`;
+    const tmpDst = tempPath(dst, { hidden: true });
     try {
       copyTreeSafe(src, tmpDst, installsCache);
       fs.mkdirSync(path.dirname(dst), { recursive: true });
@@ -187,7 +188,7 @@ export function harvestMiseToCache(sharedRoot: string, checkout: string): string
       const dst = path.join(dstRoot, toolEntry.name, verEntry.name);
       if (fs.existsSync(dst)) continue;
       fs.mkdirSync(path.dirname(dst), { recursive: true });
-      const tmpDst = path.join(path.dirname(dst), `.${verEntry.name}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+      const tmpDst = tempPath(dst, { hidden: true });
       try {
         const n = copyTreeSafe(src, tmpDst, checkout);
         if (n > 0) {
@@ -290,13 +291,9 @@ export async function startRegistryCache(sharedRoot: string, opts: { upstream?: 
             const up = await fetchWithRetry(`${upstream}${cleanPath}`, { 'user-agent': 'design-patterns-registry-cache/1.0' });
             if (!up.ok) return null;
             const buf = Buffer.from(await up.arrayBuffer());
-            const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
             try {
-              fs.writeFileSync(tmp, buf);
-              fs.renameSync(tmp, file);
-            } catch {
-              fs.rmSync(tmp, { force: true });
-            }
+              writeFileAtomicSync(file, buf);
+            } catch {}
             return buf;
           })().finally(() => inflight.delete(cleanPath));
           inflight.set(cleanPath, pending);
