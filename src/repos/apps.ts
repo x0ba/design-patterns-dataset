@@ -22,7 +22,14 @@ import path from 'node:path';
 import type { LocalServer } from '../pipeline/serve.ts';
 import { isAppPath } from '../pipeline/steps.ts';
 import { INNER_SCRIPT, PortBridge } from './netbridge.ts';
-import { BWRAP, baseEnv, bwrapArgs, findMise, miseEnv, runtimeEnv, runtimeProfile, runtimeSandboxKind } from './sandbox.ts';
+import { BWRAP, baseEnv, bwrapArgs, checkoutEnv, findMise, miseEnv, runtimeEnv, runtimeProfile, runtimeSandboxKind } from './sandbox.ts';
+
+export class ServeFailure extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ServeFailure';
+  }
+}
 
 export interface AppJson {
   mode: 'static' | 'server';
@@ -55,16 +62,17 @@ export function staticDir(checkout: string): string {
   return out;
 }
 
-/** Read and check .ui-capture/app.json and the files its mode needs. */
-export function readAppJson(checkout: string): { app?: AppJson; problems: string[] } {
+/** Read and check .ui-capture/app.json and the files its mode needs. `serveFailure` means the named mode's file is absent. */
+export function readAppJson(checkout: string): { app?: AppJson; problems: string[]; serveFailure: boolean } {
   const dir = path.join(checkout, CONTRACT_DIR);
   let app: AppJson;
   try {
     app = JSON.parse(fs.readFileSync(path.join(dir, 'app.json'), 'utf8'));
   } catch (e) {
-    return { problems: [`./${CONTRACT_DIR}/app.json is missing or not valid JSON (${(e as Error).message.split('\n')[0]}).`] };
+    return { problems: [`./${CONTRACT_DIR}/app.json is missing or not valid JSON (${(e as Error).message.split('\n')[0]}).`], serveFailure: false };
   }
   const problems: string[] = [];
+  let serveFailure = false;
   if (app.mode !== 'static' && app.mode !== 'server') problems.push(`app.json "mode" must be "static" or "server" (got ${JSON.stringify(app.mode)}).`);
   if (!isAppPath(app.entry)) problems.push('app.json "entry" must be a path on the app starting with a single "/" (not "//host/...").');
   if (typeof app.notes !== 'string') problems.push('app.json "notes" must be a string.');
@@ -72,11 +80,16 @@ export function readAppJson(checkout: string): { app?: AppJson; problems: string
     problems.push('app.json "stubs" must be a list of {"service": "...", "how": "..."} for every secret, API key or external service you faked ([] if none).');
   }
   if (app.mode === 'static') {
-    if (!fs.existsSync(path.join(dir, 'out', 'index.html'))) problems.push(`Static mode, but ./${CONTRACT_DIR}/out/index.html does not exist.`);
-    else try { staticDir(checkout); } catch (e) { problems.push((e as Error).message); }
+    if (!fs.existsSync(path.join(dir, 'out', 'index.html'))) {
+      problems.push(`Static mode, but ./${CONTRACT_DIR}/out/index.html does not exist.`);
+      serveFailure = true;
+    } else try { staticDir(checkout); } catch (e) { problems.push((e as Error).message); }
   }
-  if (app.mode === 'server' && !fs.existsSync(path.join(dir, 'start.sh'))) problems.push(`Server mode, but ./${CONTRACT_DIR}/start.sh does not exist.`);
-  return { app, problems };
+  if (app.mode === 'server' && !fs.existsSync(path.join(dir, 'start.sh'))) {
+    problems.push(`Server mode, but ./${CONTRACT_DIR}/start.sh does not exist.`);
+    serveFailure = true;
+  }
+  return { app, problems, serveFailure };
 }
 
 function realpathOf(p: string): string {
@@ -349,6 +362,57 @@ export function logTail(file: string, lines = 40): string {
   try { return fs.readFileSync(file, 'utf8').split('\n').slice(-lines).join('\n').trim(); } catch { return ''; }
 }
 
+/**
+ * Run `.ui-capture/install.sh` once. The script is the agent's build, so it gets
+ * network (registries) and a write jail: the checkout is writable, credential
+ * dirs are hidden, and the environment is the setup allowlist. A symlink that
+ * leaves the checkout is not a script.
+ */
+export async function runInstallScript(checkout: string, opts: { sandbox: boolean; timeoutSeconds: number }): Promise<{ ran: boolean; error?: string }> {
+  const script = path.join(checkout, CONTRACT_DIR, 'install.sh');
+  if (!fileInsideCheckout(checkout, script)) return { ran: false };
+  const kind = opts.sandbox ? runtimeSandboxKind() : undefined;
+  if (opts.sandbox && !kind) return { ran: true, error: 'install.sh did not run: no sandbox on this machine' };
+  const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ui-capture-install-'));
+  const logFile = path.join(runDir, 'install.log');
+  const logFd = fs.openSync(logFile, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
+  let cmd = '/bin/bash';
+  let args = [script];
+  if (kind === 'sandbox-exec') {
+    const profileFile = path.join(runDir, 'profile.sb');
+    fs.writeFileSync(profileFile, runtimeProfile([checkout], os.homedir(), { network: true }));
+    cmd = '/usr/bin/sandbox-exec';
+    args = ['-f', profileFile, '/bin/bash', script];
+  } else if (kind === 'bwrap') {
+    cmd = BWRAP;
+    args = [...bwrapArgs([checkout], checkout, os.homedir(), { network: true }), '--chdir', checkout, '--', '/bin/bash', script];
+  }
+  const proc = spawn(cmd, args, {
+    cwd: checkout,
+    env: { ...baseEnv(), ...checkoutEnv(checkout) },
+    detached: true,
+    stdio: ['ignore', logFd, logFd],
+  });
+  fs.closeSync(logFd);
+  const finished = new Promise<number | null>((resolve) => proc.once('exit', (code) => resolve(code)));
+  let timer: NodeJS.Timeout | undefined;
+  const timedOut = new Promise<number | null>((resolve) => {
+    timer = setTimeout(() => resolve(null), opts.timeoutSeconds * 1000);
+  });
+  const code = await Promise.race([finished, timedOut]);
+  clearTimeout(timer);
+  if (code === null) {
+    killGroup(proc, 'SIGKILL');
+    const tail = logTail(logFile);
+    fs.rmSync(runDir, { recursive: true, force: true });
+    return { ran: true, error: `install.sh did not finish within ${opts.timeoutSeconds}s\n${tail}` };
+  }
+  const tail = logTail(logFile);
+  fs.rmSync(runDir, { recursive: true, force: true });
+  if (code !== 0) return { ran: true, error: `install.sh exited ${code}\n${tail}` };
+  return { ran: true };
+}
+
 /** Environment for start.sh: no inherited secrets, caches and temp inside the checkout. */
 function serverEnv(checkout: string, port: number): NodeJS.ProcessEnv {
   return { ...baseEnv(), ...runtimeEnv(checkout), PORT: String(port), HOST: 'localhost', BROWSER: 'none' };
@@ -356,10 +420,10 @@ function serverEnv(checkout: string, port: number): NodeJS.ProcessEnv {
 
 export async function startServer(spec: AppSpec, opts: { sandbox: boolean; startupSeconds: number }): Promise<RunningServer> {
   const script = path.join(spec.checkout, CONTRACT_DIR, 'start.sh');
-  if (!fs.existsSync(script)) throw new Error(`${spec.slug}: ${CONTRACT_DIR}/start.sh is missing`);
-  if (await portInUse(spec.port)) throw new Error(`${spec.slug}: port ${spec.port} is already in use (another run, or a server left over from setup)`);
+  if (!fs.existsSync(script)) throw new ServeFailure(`${spec.slug}: ${CONTRACT_DIR}/start.sh is missing`);
+  if (await portInUse(spec.port)) throw new ServeFailure(`${spec.slug}: port ${spec.port} is already in use (another run, or a server left over from setup)`);
   const kind = opts.sandbox ? runtimeSandboxKind() : undefined;
-  if (opts.sandbox && !kind) throw new Error('server-mode apps run under macOS sandbox-exec or Linux bubblewrap (/usr/bin/bwrap), neither of which is available here (set setup.sandbox: false in config/repos.yaml only on a throwaway machine)');
+  if (opts.sandbox && !kind) throw new ServeFailure('server-mode apps run under macOS sandbox-exec or Linux bubblewrap (/usr/bin/bwrap), neither of which is available here (set setup.sandbox: false in config/repos.yaml only on a throwaway machine)');
   // The log and sandbox profile live in a fresh dir of the harness's own, never in
   // the checkout: third-party code could have made a path there a symlink to a
   // host file, which opening it for writing (unsandboxed, here) would truncate.
@@ -408,7 +472,7 @@ export async function startServer(spec: AppSpec, opts: { sandbox: boolean; start
   const fail = async (why: string) => {
     const tail = logTail(logFile);
     await stop();
-    return new Error(`${why}\n${tail}`);
+    return new ServeFailure(`${why}\n${tail}`);
   };
   const deadline = Date.now() + opts.startupSeconds * 1000;
   while (Date.now() < deadline) {
@@ -434,7 +498,7 @@ export class AppHost {
   /** Make the app reachable and return its base URL. Pair every acquire with a release. */
   async acquire(spec: AppSpec): Promise<string> {
     if (spec.mode === 'static') {
-      if (!this.opts.staticServer) throw new Error(`${spec.slug}: static app but no static server`);
+      if (!this.opts.staticServer) throw new ServeFailure(`${spec.slug}: static app but no static server`);
       return this.opts.staticServer.mount(spec.slug, staticDir(spec.checkout));
     }
     // A view queued behind the app's last one must not start a second server

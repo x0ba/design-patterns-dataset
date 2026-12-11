@@ -36,4 +36,4 @@ Preconditions:
 - Opening `Log` remounts the live connection, because that effect depends on the selected job. A CLI job that finishes during that remount can be missing from the open table until Collections is opened again. The job record is still written. Watch the row from a page that is already `Live` and not opening a log.
 - If a matching run is already active, the script exits `1` and prints `Another <step> job is already running`. Do not kill an unknown pid to clear it.
 - `site-variety.ts` without `--batch` does not read labeled data and does not need the codebook build. Adding `--batch` does both.
-- Output paths are only in the Storage section of `../SKILL.md`. An R2 migration in flight will change them.
+- Paths are only in the Storage section of `../SKILL.md`. A finished step publishes the shared-copy cells that section names. Do not delete bucket objects.

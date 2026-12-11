@@ -34,4 +34,4 @@ Preconditions:
 
 - `gen-pilot` is a real batch. IRR rewrites agreement files inside that batch directory in Storage, including `computedAt`, even when the scores are unchanged. Do not point it at a batch you cannot afford to recompute. After evidence is saved, restore those files if the only change is the timestamp, so the dataset commit stays as it was. Capture-only batches fail the "two labels" need inside the script; if that happens, the exit code is the result, and it is not a pass.
 - A missing batch exits `1` with `no batch <name>` before dispatch.
-- Output paths are only in the Storage section of `../SKILL.md`. An R2 migration in flight will change where agreement files are written.
+- Agreement files are written under the dataset directory in Storage. When the store is configured, `irr` publishes that directory. Do not delete bucket objects.

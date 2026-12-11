@@ -33,4 +33,4 @@ Preconditions:
 - `--capture-only` still opens the four sites in `sites/dry-run.yaml` (linear.app, www.gov.uk, news.ycombinator.com, lichess.org). It is not an offline mode. lichess.org can answer HTTP 403 (a Cloudflare "Just a moment..." page). The script still exits 0, the job is `succeeded`, and that site's status file says `failed`. The other three can still have captures. A 403 is the site's result, not a reason to skip the command.
 - The label step freezes the codebook hash into the batch. Rebuilding the codebook after the batch exists makes a later label refuse to continue. Use a new scratch batch after a rebuild.
 - Capture-only does not write `labels/` or `consensus.json`. IRR will not score it.
-- Output paths are only in the Storage section of `../SKILL.md`. An R2 migration in flight will change where captures land.
+- Captures land in the dataset directory named in Storage. When the store is configured, `label` publishes that directory and the batch's proposals. Do not delete bucket objects.

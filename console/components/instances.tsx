@@ -5,9 +5,9 @@ import { Drawer, DrawerClose, DrawerContent, DrawerTitle } from '@ui-sdk/react/d
 import { Toggle, ToggleGroup } from '@ui-sdk/react/toggle';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { useEffect, useMemo, useState } from 'react';
-import type { BBox, Instance } from '@/lib/data';
-import { codebookHref, enc, plural, siteHref } from '@/lib/format';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { BBox, Instance, InstanceSummary } from '@/lib/data';
+import { codebookHref, enc, INSTANCE_PAGE_SIZE, plural, siteHref } from '@/lib/format';
 import { DimList } from './dim-list';
 import { useUrlState } from '@/lib/use-url-state';
 import { Crop } from './crop';
@@ -16,34 +16,68 @@ import { Score } from './score';
 export interface Kid { id: string; name: string; level: string; definition: string; deprecated: boolean; sites: number }
 export interface DimDef { id: string; name: string; values: { id: string; name: string; description?: string }[] }
 
-const PAGE = 48;
-
 /**
  * The UI elements labeled under a codebook entry: for an archetype, its patterns
  * and components; for every entry, a gallery of labeled elements, each opening
  * a drawer with its label and the captured DOM elements inside its box.
  */
-export function Instances({ entry, kids, instances, defs }: {
+export function Instances({ entry, kids, instances, summary, defs }: {
   entry: { id: string; name: string; level: string };
   kids: Kid[];
   instances: Instance[];
+  summary: InstanceSummary;
   defs: Record<string, { name: string; level: string; parent?: string; dims: DimDef[] }>;
 }) {
   const params = useSearchParams();
   const [only, setOnly] = useUrlState('only', params.get('only') ?? '');
   const [sel, setSel] = useUrlState('el', params.get('el') ?? '');
   const [all, setAll] = useUrlState('all', params.get('all') ?? '');
+  const [remote, setRemote] = useState<Instance[] | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const retry = () => setAttempt((n) => n + 1);
+  // router.refresh() keeps this state. A new server list replaces the fetched copy.
+  const serverList = useRef(instances);
+  if (serverList.current !== instances) {
+    serverList.current = instances;
+    if (remote !== null || loadError) {
+      setRemote(null);
+      setLoadError(false);
+    }
+  }
 
+  const source = remote ?? instances;
   const counts = useMemo(() => {
+    if (!remote) return Object.fromEntries(Object.entries(summary.byPattern).map(([id, row]) => [id, row.count]));
     const c: Record<string, number> = {};
-    for (const i of instances) c[i.pattern] = (c[i.pattern] ?? 0) + 1;
+    for (const i of remote) c[i.pattern] = (c[i.pattern] ?? 0) + 1;
     return c;
-  }, [instances]);
+  }, [remote, summary]);
   const filter = only && (counts[only] || kids.some((k) => k.id === only)) ? only : '';
-  const shown = instances.filter((i) => !filter || i.pattern === filter);
-  const page = all ? shown : shown.slice(0, PAGE);
-  const siteCount = new Set(shown.map((i) => `${i.site.batch}/${i.site.slug}`)).size;
-  const selected = instances.find((i) => i.key === sel) ?? null;
+  const fullCount = filter ? (counts[filter] ?? 0) : (remote ? remote.length : summary.total);
+  const have = source.filter((i) => !filter || i.pattern === filter);
+  const needsRemote = remote === null && (!!sel || (!!all && have.length < fullCount) || (!!filter && have.length < fullCount));
+
+  useEffect(() => {
+    if (!needsRemote) return;
+    let live = true;
+    setLoadError(false);
+    fetch(`/api/codebook/${enc(entry.id)}/instances`)
+      .then(async (res) => {
+        if (!res.ok) throw new Error(String(res.status));
+        return res.json() as Promise<{ instances: Instance[] }>;
+      })
+      .then((body) => { if (live) setRemote(body.instances); })
+      .catch(() => { if (live) setLoadError(true); });
+    return () => { live = false; };
+  }, [needsRemote, entry.id, attempt]);
+
+  const shown = source.filter((i) => !filter || i.pattern === filter);
+  const page = all ? shown : shown.slice(0, INSTANCE_PAGE_SIZE);
+  const siteCount = remote
+    ? new Set(shown.map((i) => `${i.site.batch}/${i.site.slug}`)).size
+    : (filter ? summary.byPattern[filter]?.siteCount ?? 0 : summary.siteCount);
+  const selected = source.find((i) => i.key === sel) ?? null;
   const patternIds = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
 
   // The drawer is non-modal, so focus usually stays in the gallery; Escape closes it from anywhere.
@@ -93,20 +127,20 @@ export function Instances({ entry, kids, instances, defs }: {
       ) : null}
 
       <section aria-labelledby="inst-h">
-        <h3 id="inst-h">Labeled Instances <span className="h-note">{plural(shown.length, 'element')} on {plural(siteCount, 'site')}</span></h3>
+        <h3 id="inst-h">Labeled Instances <span className="h-note">{plural(fullCount, 'element')} on {plural(siteCount, 'site')}</span></h3>
         {kids.length && patternIds.length > 1 ? (
           <ToggleGroup className="filter-chips" aria-label="Show instances of" value={[filter || '__all']} onValueChange={(v) => { const x = v[0]; setOnly(!x || x === '__all' ? '' : x); setAll(''); }}>
-            <Toggle value="__all" className="fchip">All <span className="num">{instances.length}</span></Toggle>
+            <Toggle value="__all" className="fchip">All <span className="num">{remote ? remote.length : summary.total}</span></Toggle>
             {patternIds.map((k) => <Toggle key={k} value={k} className="fchip"><span className="mono">{k}</span> <span className="num">{counts[k]}</span></Toggle>)}
           </ToggleGroup>
         ) : null}
-        {shown.length ? (
+        {page.length ? (
           <>
             <ul className="insts">
               {page.map((i) => (
                 <li key={i.key}>
                   <button type="button" className="inst" aria-pressed={sel === i.key} onClick={() => setSel(sel === i.key ? '' : i.key)} aria-label={`${i.pattern} on ${i.site.title}`}>
-                    <Crop shot={i.site} bbox={i.bbox} />
+                    <Crop shot={i.site} bbox={i.bbox} geometry={i.geometry} />
                     <span className="inst-meta">
                       <span className="inst-head">
                         <span className="mono inst-id">{i.pattern}</span>
@@ -121,23 +155,29 @@ export function Instances({ entry, kids, instances, defs }: {
                 </li>
               ))}
             </ul>
-            {shown.length > page.length ? (
-              <p className="center"><Button className="button" onClick={() => setAll('1')}>Show All {shown.length}</Button></p>
+            {!all && fullCount > page.length ? (
+              <p className="center"><Button className="button" onClick={() => setAll('1')}>Show All {fullCount}</Button></p>
             ) : null}
+            {needsRemote && !loadError ? <p className="center small muted">Loading instances…</p> : null}
+            {loadError ? <p className="center small err">Couldn’t load the rest of the instances. <Button className="button" onClick={retry}>Retry</Button></p> : null}
           </>
+        ) : fullCount > 0 ? (
+          loadError
+            ? <p className="center small err">Couldn’t load the rest of the instances. <Button className="button" onClick={retry}>Retry</Button></p>
+            : <p className="center small muted">Loading instances…</p>
         ) : <p className="muted small">No labeled instances yet{filter ? <> of <span className="mono">{filter}</span></> : null}. They appear here once a site’s consensus includes {filter ? 'it' : 'this entry'}.</p>}
       </section>
 
       <Drawer open={!!selected} onOpenChange={(open) => { if (!open) setSel(''); }} side="right" modal={false}>
         <DrawerContent className="drawer" initialFocus="none">
-          {selected ? <ElementDetail i={selected} def={defs[selected.pattern]} /> : null}
+          {selected ? <ElementDetail i={selected} def={defs[selected.pattern]} pending={needsRemote && !loadError} failed={loadError} onRetry={retry} /> : null}
         </DrawerContent>
       </Drawer>
     </>
   );
 }
 
-function ElementDetail({ i, def }: { i: Instance; def?: { name: string; level: string; parent?: string; dims: DimDef[] } }) {
+function ElementDetail({ i, def, pending, failed, onRetry }: { i: Instance; def?: { name: string; level: string; parent?: string; dims: DimDef[] }; pending?: boolean; failed?: boolean; onRetry?: () => void }) {
   const [hl, setHl] = useState<BBox | null>(null);
   const b = i.bbox;
   const known = new Set(def?.dims.map((d) => d.id));
@@ -161,7 +201,7 @@ function ElementDetail({ i, def }: { i: Instance; def?: { name: string; level: s
         {i.site.archetype ? <>, generated for <Link href={codebookHref(i.site.archetype)} className="mono">{i.site.archetype}</Link></> : null}
       </p>
       <div className="drawer-shot">
-        <Crop shot={i.site} bbox={b} size="lg">
+        <Crop shot={i.site} bbox={b} geometry={i.geometry} size="lg">
           {hl ? <rect className="crop-hl" x={hl.x} y={hl.y} width={hl.width} height={hl.height} /> : null}
         </Crop>
       </div>
@@ -200,8 +240,8 @@ function ElementDetail({ i, def }: { i: Instance; def?: { name: string; level: s
         </>
       ) : null}
 
-      <h3>Evidence <span className="h-note">{i.evidence.length}</span></h3>
-      {i.evidence.length ? (
+      <h3>Evidence <span className="h-note">{pending || failed ? '' : i.evidence.length}</span></h3>
+      {pending ? <p className="small muted">Loading details…</p> : failed ? <p className="small err">Couldn’t load the details. <Button className="button" onClick={onRetry}>Retry</Button></p> : i.evidence.length ? (
         <ul className="evidence">
           {i.evidence.map((ev, n) => (
             <li key={n}>

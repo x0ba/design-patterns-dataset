@@ -201,9 +201,13 @@ been coded.
   the dimension values observed (e.g. `card · media: image · shape: rounded`),
   and the evidence behind the match.
 
-To support the viewer, each pattern's evidence should include bounding boxes
-(`x`, `y`, `width`, `height` in screenshot pixels) for the regions it was
-matched to.
+To support the viewer, each pattern's evidence locates the match on the
+screenshot. The shape is `geometry`. A rectangle is
+`{ kind: "rect", x, y, width, height }` in screenshot pixels. Polygon clicks
+and a simplified freehand lasso store `{ kind: "polygon", points }`. A bare
+`{ x, y, width, height }` is read as a rect. Older labels that only have
+`bbox` still validate. An element lasso that hits captured elements stores one
+rect per element. A pixel mask would be a later `kind` on this same field.
 
 ### Choosing Websites
 
@@ -523,7 +527,11 @@ several views.
    `start.sh` that serves the app on its assigned port. The
    harness then checks the result the way labeling will use it. It serves
    `out/`, or runs `start.sh` itself, then opens the entry page at 1440×900.
-   Failures go back to the same session (`repairRounds`). The agent's diff
+   A page that loads but is not working goes back to the same session
+   (`repairRounds`). When the app did not serve and the agent left
+   `install.sh`, the harness runs that script and checks again. A missing
+   serve file, a `start.sh` that exits, or a port that never answers stops
+   after that check when no install script exists. The agent's diff
    against the pinned commit (including `mise.toml`) is kept in `setup.patch`.
    Its own scripts in `.ui-capture/` (`start.sh`, seed and stub scripts) are
    kept in `ui-capture/`, without builds, caches or installs.

@@ -6,11 +6,13 @@ import path from 'node:path';
 import { isBrowseText, openStore, poolMap, storeEnabled, type S3DataStore } from '../../src/data-store/index.ts';
 import { P } from '../../src/paths.ts';
 import { readJson, readSiteList, type SiteSpec, type SiteStatus, type SiteState, type RaterState } from '../../src/pipeline/sites.ts';
-import type { BBox, Label } from '../../src/pipeline/label.ts';
+import type { BBox, Label, RegionGeometry } from '../../src/pipeline/label.ts';
+import { geometryBounds, parseRegionGeometry, regionGeometry } from '../../src/pipeline/geometry.ts';
+import { readManual, type ManualLabel } from '../../src/pipeline/manual.ts';
 import type { PatternEntry } from '../../src/codebook/types.ts';
 import { suppressPath } from './live.ts';
 
-export type { BBox, Label, PatternEntry, SiteState, RaterState };
+export type { BBox, Label, ManualLabel, PatternEntry, RegionGeometry, SiteState, RaterState };
 
 const HYDRATE_TTL_MS = 60_000;
 
@@ -226,7 +228,9 @@ export interface ConsensusPattern {
   rationale?: string;
   evidence?: Evidence[];
 }
-export interface Evidence { bbox?: BBox; region?: string; quote?: string; note?: string; rater?: string; regionLabel?: string }
+export interface Evidence { bbox?: BBox; geometry?: RegionGeometry; region?: string; quote?: string; note?: string; rater?: string; regionLabel?: string }
+
+export interface ManualRegionView { id: string; role?: string; label?: string; geometry: RegionGeometry; patterns: string[] }
 
 export interface Agreement {
   score: number;
@@ -245,11 +249,33 @@ export interface SiteDetail {
   status: SiteStatus | null;
   meta: any;
   labels: Record<string, Label>;
+  manual: ManualLabel | null;
+  manualRegions: ManualRegionView[];
   agreement: Agreement | null;
   consensus: Consensus | null;
   screenshot: string | null;
   lfs: boolean;
   transcripts: { name: string; href: string }[];
+}
+
+function readManualRegions(file: string): ManualRegionView[] {
+  const doc = readJson<{ regions?: unknown[] }>(file);
+  if (!doc || !Array.isArray(doc.regions)) return [];
+  const out: ManualRegionView[] = [];
+  for (const raw of doc.regions) {
+    if (!raw || typeof raw !== 'object') continue;
+    const r = raw as { id?: unknown; role?: unknown; label?: unknown; geometry?: unknown; patterns?: unknown };
+    const geometry = parseRegionGeometry(r.geometry);
+    if (!geometry || typeof r.id !== 'string') continue;
+    out.push({
+      id: r.id,
+      ...(typeof r.role === 'string' ? { role: r.role } : {}),
+      ...(typeof r.label === 'string' ? { label: r.label } : {}),
+      geometry,
+      patterns: Array.isArray(r.patterns) ? r.patterns.filter((id): id is string => typeof id === 'string') : [],
+    });
+  }
+  return out;
 }
 
 export async function siteDetail(batch: string, slug: string): Promise<SiteDetail | null> {
@@ -273,6 +299,8 @@ export async function siteDetail(batch: string, slug: string): Promise<SiteDetai
     status: readJson<SiteStatus>(path.join(dir, 'status.json')) ?? null,
     meta: readJson(path.join(dir, 'capture', 'meta.json')) ?? null,
     labels,
+    manual: readManual(batch, slug) ?? null,
+    manualRegions: readManualRegions(path.join(dir, 'manual.json')),
     agreement: readJson<Agreement>(path.join(dir, 'agreement.json')) ?? null,
     consensus: readJson<Consensus>(path.join(dir, 'consensus.json')) ?? null,
     screenshot: screenshotUrl(batch, slug),
@@ -347,6 +375,23 @@ function subtree(entries: { id: string; parent?: string }[], id: string): Set<st
   return ids;
 }
 
+function evidenceBox(ev: Evidence): BBox | undefined {
+  const g = regionGeometry(ev);
+  if (!g) return undefined;
+  const b = geometryBounds(g);
+  return b.width > 0 && b.height > 0 ? b : undefined;
+}
+
+function unionBox(a: BBox, b: BBox): BBox {
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  return {
+    x, y,
+    width: Math.max(a.x + a.width, b.x + b.width) - x,
+    height: Math.max(a.y + a.height, b.y + b.height) - y,
+  };
+}
+
 const iou = (a: BBox, b: BBox) => {
   const w = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
   const h = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
@@ -379,8 +424,31 @@ export interface Instance {
   ties: string[];
   rationale?: string;
   bbox: BBox | null;
+  geometry?: RegionGeometry;
   evidence: Evidence[];
   site: InstanceSite;
+}
+
+export interface InstanceSummary {
+  total: number;
+  siteCount: number;
+  byPattern: Record<string, { count: number; siteCount: number }>;
+}
+
+export function summarizeInstances(instances: Instance[]): InstanceSummary {
+  const sites = new Set<string>();
+  const byPattern: InstanceSummary['byPattern'] = {};
+  const seen = new Map<string, Set<string>>();
+  for (const i of instances) {
+    const site = `${i.site.batch}/${i.site.slug}`;
+    sites.add(site);
+    const row = (byPattern[i.pattern] ??= { count: 0, siteCount: 0 });
+    row.count++;
+    let sitesFor = seen.get(i.pattern);
+    if (!sitesFor) { sitesFor = new Set(); seen.set(i.pattern, sitesFor); }
+    if (!sitesFor.has(site)) { sitesFor.add(site); row.siteCount++; }
+  }
+  return { total: instances.length, siteCount: sites.size, byPattern };
 }
 
 /**
@@ -388,13 +456,16 @@ export interface Instance {
  * components: one instance per on-page element, from consensus labels. Raters'
  * evidence boxes for the same element (IoU ≥ 0.5) merge into one instance.
  */
-export async function codebookInstances(id: string): Promise<Instance[] | null> {
+export async function codebookInstances(id: string, opts?: { evidence?: boolean }): Promise<Instance[] | null> {
+  const keepEvidence = opts?.evidence !== false;
   const store = openStore();
   if (store) {
-    await cachedStoreOp('hydrate:codebook-instances', async () => {
+    await cachedStoreOp(keepEvidence ? 'hydrate:codebook-instances' : 'hydrate:codebook-instances:boxes', async () => {
       await store.hydratePrefix(
         'dataset/',
-        (k) => /\/(consensus\.json|meta\.json)$/.test(k) || /\/labels\/[^/]+\.json$/.test(k),
+        (k) => keepEvidence
+          ? /\/(consensus\.json|meta\.json)$/.test(k) || /\/labels\/[^/]+\.json$/.test(k)
+          : /\/(consensus\.json|meta\.json)$/.test(k),
         hydrateOpts,
       );
       await hydrateGeneratedMetadata(store);
@@ -421,9 +492,11 @@ export async function codebookInstances(id: string): Promise<Instance[] | null> 
       const app = apps.get(slug);
       const brief = readJson<any>(path.join(P.generated, batch, slug, 'generation.json'))?.brief;
       const regions: Record<string, Record<string, string>> = {};
-      for (const r of c.raters ?? []) {
-        const l = readJson<Label>(path.join(sdir, 'labels', `${r}.json`));
-        if (l) regions[r] = Object.fromEntries(l.regions.map((x) => [x.id, x.label ?? x.role ?? '']));
+      if (keepEvidence) {
+        for (const r of c.raters ?? []) {
+          const l = readJson<Label>(path.join(sdir, 'labels', `${r}.json`));
+          if (l) regions[r] = Object.fromEntries(l.regions.map((x) => [x.id, x.label ?? x.role ?? '']));
+        }
       }
       const shot = path.join(sdir, 'capture', 'screenshot.png');
       const lfs = storeEnabled() ? false : lfsPointer(shot);
@@ -439,11 +512,21 @@ export async function codebookInstances(id: string): Promise<Instance[] | null> 
         height: meta?.screenshot?.height,
       };
       for (const p of patterns) {
-        const groups: { bbox: BBox | null; evidence: Evidence[] }[] = [];
+        const groups: { bbox: BBox | null; geometry?: RegionGeometry; evidence: Evidence[] }[] = [];
         for (const ev of p.evidence ?? []) {
-          const e = { ...ev, ...(ev.region && ev.rater ? { regionLabel: regions[ev.rater]?.[ev.region] } : {}) };
-          const g = ev.bbox && groups.find((g) => g.bbox && iou(g.bbox, ev.bbox!) >= 0.5);
-          if (g) g.evidence.push(e); else groups.push({ bbox: ev.bbox ?? null, evidence: [e] });
+          const e = keepEvidence
+            ? { ...ev, ...(ev.region && ev.rater ? { regionLabel: regions[ev.rater]?.[ev.region] } : {}) }
+            : null;
+          const box = evidenceBox(ev);
+          const g = box && groups.find((g) => g.bbox && iou(g.bbox, box) >= 0.5);
+          if (g) {
+            if (e) g.evidence.push(e);
+            if (!g.geometry && ev.geometry?.kind === 'polygon') {
+              g.geometry = ev.geometry;
+              const bounds = geometryBounds(ev.geometry);
+              g.bbox = g.bbox ? unionBox(g.bbox, bounds) : bounds;
+            }
+          } else groups.push({ bbox: box ?? null, ...(ev.geometry?.kind === 'polygon' ? { geometry: ev.geometry } : {}), evidence: e ? [e] : [] });
         }
         // Text-only evidence attaches to the first box rather than becoming its own element.
         const boxed = groups.filter((g) => g.bbox);
@@ -454,7 +537,7 @@ export async function codebookInstances(id: string): Promise<Instance[] | null> 
           key: `${batch}/${slug}/${p.id}/${i}`,
           pattern: p.id, status: p.status, confidence: p.confidence, support: p.support, raters: p.raters,
           dims: p.dims ?? {}, ties: p.ties ?? [], rationale: p.rationale,
-          bbox: g.bbox, evidence: g.evidence, site,
+          bbox: g.bbox, ...(g.geometry ? { geometry: g.geometry } : {}), evidence: keepEvidence ? g.evidence : [], site,
         }));
       }
     }

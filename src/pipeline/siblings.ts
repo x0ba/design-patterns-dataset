@@ -1,7 +1,6 @@
 import type { IndexedElement } from './capture.ts';
-import type { BBox, Label, LabelPattern, LabelRegion } from './label.ts';
-
-interface RectGeometry { kind?: string; x?: number; y?: number; width?: number; height?: number }
+import { geometryArea, geometryHits, regionGeometry, type BBox } from './geometry.ts';
+import type { Label, LabelPattern, LabelRegion } from './label.ts';
 
 export function expandRepeatedInstances(label: Label, elements: IndexedElement[]): Label {
   const shot = label.site.screenshot;
@@ -25,7 +24,7 @@ function expandPattern(p: LabelPattern, elements: IndexedElement[], regions: Lab
     const framed = frameOf(el.bbox, shot);
     if (!framed || covered(el, boxes())) return;
     const region = regionFor(framed, regions);
-    evidence.push({ bbox: framed, ...(region ? { region } : {}) });
+    evidence.push({ geometry: { kind: 'rect', ...framed }, ...(region ? { region } : {}) });
   };
   const used = new Set<string>();
   for (const seed of seeds) {
@@ -43,17 +42,11 @@ function expandPattern(p: LabelPattern, elements: IndexedElement[], regions: Lab
   return evidence.length === p.evidence.length ? p : { ...p, evidence };
 }
 
-function finite(n: number | undefined): n is number {
-  return typeof n === 'number' && Number.isFinite(n);
-}
-
-function rectOf(ev: { bbox?: BBox; geometry?: RectGeometry }): BBox | null {
-  const g = ev.geometry;
-  if (g?.kind === 'polygon') return null;
-  const b = g?.kind === 'rect' ? g : ev.bbox;
-  if (!b || !finite(b.x) || !finite(b.y) || !finite(b.width) || !finite(b.height)) return null;
-  if (b.width <= 1 || b.height <= 1) return null;
-  return { x: b.x, y: b.y, width: b.width, height: b.height };
+function rectOf(ev: { geometry?: unknown; bbox?: unknown }): BBox | null {
+  const g = regionGeometry(ev);
+  if (!g || g.kind !== 'rect') return null;
+  if (g.width <= 1 || g.height <= 1) return null;
+  return { x: g.x, y: g.y, width: g.width, height: g.height };
 }
 
 function area(b: BBox) { return Math.max(0, b.width) * Math.max(0, b.height); }
@@ -138,21 +131,13 @@ function covered(el: IndexedElement, drawn: BBox[]) {
   return drawn.some((b) => ratio(area(el.bbox), area(b)) >= 0.45 && inter(el.bbox, b) / Math.min(area(el.bbox), area(b)) > 0.5);
 }
 
-function regionBox(r: LabelRegion): BBox | null {
-  const g = (r as { geometry?: RectGeometry }).geometry;
-  if (g?.kind === 'rect') {
-    const rect = rectOf({ geometry: g });
-    if (rect) return rect;
-  }
-  return r.bbox ? rectOf({ bbox: r.bbox }) : null;
-}
-
 function regionFor(b: BBox, regions: LabelRegion[]) {
+  const c = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
   const hits = regions.flatMap((r) => {
-    const box = regionBox(r);
-    return box && centerIn(b, box) ? [{ id: r.id, box }] : [];
+    const g = regionGeometry(r);
+    return g && geometryHits(g, c) ? [{ id: r.id, area: geometryArea(g) }] : [];
   });
-  hits.sort((a, c) => area(a.box) - area(c.box));
+  hits.sort((a, d) => a.area - d.area);
   return hits[0]?.id;
 }
 

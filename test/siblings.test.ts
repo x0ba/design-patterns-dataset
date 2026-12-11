@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { buildBundle } from '../src/codebook/bundle.ts';
 import { loadCodebook } from '../src/codebook/io.ts';
 import type { IndexedElement } from '../src/pipeline/capture.ts';
-import { validateLabel, type BBox, type Label } from '../src/pipeline/label.ts';
+import { geometryBounds, regionGeometry, type BBox } from '../src/pipeline/geometry.ts';
+import { validateLabel, type Label } from '../src/pipeline/label.ts';
 import { systemPrompt } from '../src/pipeline/prompt.ts';
 import { expandRepeatedInstances } from '../src/pipeline/siblings.ts';
 
@@ -39,7 +40,10 @@ const card = (evidence: Label['patterns'][number]['evidence']): Label['patterns'
 });
 
 function boxes(l: Label): BBox[] {
-  return l.patterns.flatMap((p) => p.evidence.map((e) => e.bbox).filter((b): b is BBox => !!b));
+  return l.patterns.flatMap((p) => p.evidence.flatMap((e) => {
+    const g = regionGeometry(e);
+    return g?.kind === 'rect' ? [geometryBounds(g)] : [];
+  }));
 }
 
 test('one boxed card is copied onto every card in the grid', () => {
@@ -69,7 +73,10 @@ test('a box around a list covers every row, and a lone control stays one box', (
     { id: 'button', status: 'present', confidence: 0.9, evidence: [{ bbox: { ...lone.bbox } }], dims: {} },
   ], [{ id: 'list', role: 'list', label: 'Tasks', bbox: { x: 40, y: 400, width: 800, height: 700 }, patterns: ['card', 'button'] }]);
   const after = expandRepeatedInstances(before, [...rows, lone]);
-  const listBoxes = after.patterns[0].evidence.map((e) => e.bbox);
+  const listBoxes = after.patterns[0].evidence.flatMap((e) => {
+    const g = regionGeometry(e);
+    return g?.kind === 'rect' ? [geometryBounds(g)] : [];
+  });
   assert.equal(listBoxes.length, rows.length + 1);
   for (const r of rows) assert.ok(listBoxes.some((b) => b && b.x === r.bbox.x && b.y === r.bbox.y && b.height === r.bbox.height));
   assert.equal(after.patterns[1].evidence.length, 1);
@@ -128,8 +135,8 @@ test('polygon evidence is left in place and a rect geometry seeds the same expan
   const rect = label([card([{ geometry: { kind: 'rect', ...cards[0].bbox } } as Label['patterns'][number]['evidence'][number]])]);
   const after = expandRepeatedInstances(rect, cards);
   assert.equal(after.patterns[0].evidence.length, cards.length);
-  assert.equal((after.patterns[0].evidence[0] as { geometry?: { kind: string } }).geometry?.kind, 'rect');
-  assert.ok(after.patterns[0].evidence.slice(1).every((e) => e.bbox && !('geometry' in e)));
+  assert.equal(after.patterns[0].evidence[0].geometry?.kind, 'rect');
+  assert.ok(after.patterns[0].evidence.slice(1).every((e) => e.geometry?.kind === 'rect' && !e.bbox));
 
   const region = { id: 'grid', role: 'product-grid', label: 'Products', patterns: ['card'], geometry: { kind: 'rect', x: 0, y: 80, width: 1000, height: 200 } };
   const stamped = expandRepeatedInstances(

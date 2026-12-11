@@ -15,6 +15,8 @@ export const dimText = (dims: Record<string, string | string[]> | undefined) =>
 
 export const enc = encodeURIComponent;
 
+export const INSTANCE_PAGE_SIZE = 48;
+
 export const siteHref = (batch: string, slug: string) => `/site/${enc(batch)}/${enc(slug)}`;
 export const codebookHref = (id: string) => `/codebook/${enc(id)}`;
 
