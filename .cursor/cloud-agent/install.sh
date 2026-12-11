@@ -25,7 +25,7 @@ export PATH="\$HOME/.local/share/mise/shims:\$PATH"
 EOF
 fi
 
-# mise.toml and package.json both pin pnpm 12.28.0.
+# mise.toml and package.json pin the same pnpm version (verified by test/toolchain-pins.test.ts).
 as_agent bash -lc "cd '$PWD' && pnpm install --frozen-lockfile"
 as_agent bash -lc "cd '$PWD' && pnpm exec playwright install --with-deps chromium"
 as_agent bash -lc "cd '$PWD' && git lfs install"
