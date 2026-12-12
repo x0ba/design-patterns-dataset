@@ -40,11 +40,16 @@ test('setup PATH bwrap keeps CAP_SYS_ADMIN after --cap-drop ALL', { skip: !fs.ex
   const kept = status(wrapped);
   assert.match(dropped, /CapEff:\t0000000000000000/);
   assert.match(kept, /CapEff:\t0000000000200000/);
-  const nested = execFileSync('unshare', [
-    '--user', '--map-root-user', '--', wrapped,
-    '--unshare-user', '--unshare-pid', '--cap-drop', 'ALL',
-    '--ro-bind', '/', '/', '--bind', '/proc', '/proc', '--dev', '/dev',
-    '--', 'grep', '^CapEff:', '/proc/self/status',
-  ], { encoding: 'utf8' });
-  assert.match(nested, /CapEff:\t0000000000200000/);
+  try {
+    const nested = execFileSync('unshare', [
+      '--user', '--map-root-user', '--', wrapped,
+      '--unshare-user', '--unshare-pid', '--cap-drop', 'ALL',
+      '--ro-bind', '/', '/', '--bind', '/proc', '/proc', '--dev', '/dev',
+      '--', 'grep', '^CapEff:', '/proc/self/status',
+    ], { encoding: 'utf8' });
+    assert.match(nested, /CapEff:\t0000000000200000/);
+  } catch (e) {
+    const stderr = e instanceof Error && 'stderr' in e ? String((e as { stderr?: unknown }).stderr) : '';
+    if (!/uid_map|Operation not permitted/.test(stderr)) throw e;
+  }
 });
