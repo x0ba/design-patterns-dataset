@@ -19,7 +19,7 @@ import { promisify } from 'node:util';
 import { claudeJson } from '../generate/claude.ts';
 import { toSlug } from '../generate/briefs.ts';
 import type { ReposConfig, RepoEntry, ScreenResult } from './frame.ts';
-import { screenResultForPackage, type PackageJson } from './web-build.ts';
+import { screenResultForPackage, type PackageJson } from './desktop.ts';
 
 const run = promisify(execFile);
 

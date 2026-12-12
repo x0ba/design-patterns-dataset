@@ -46,7 +46,6 @@ import { appUrl } from '../pipeline/steps.ts';
 import { writeJson } from '../pipeline/sites.ts';
 import { usageGate, UsageLimitError } from '../pipeline/usage-limit.ts';
 import { checkMise, CONTRACT_DIR, installMissingExactPins, materializeMissingAppJson, readAppJson, runInstallScript, ServeFailure, startServer, staticDir, stopStrays, type AppHost, type AppJson, type AppSpec, type MiseInstall } from './apps.ts';
-import { ensureBuiltContract, installMissingImport } from './web-build.ts';
 import { harvestMiseToCache, sharedCacheRoot } from './cache.ts';
 import { checkoutDir, recordDir, type ReposConfig, type RepoEntry } from './frame.ts';
 import { formatPreflightSummary, pruneStaticCheckout, runPreflight } from './preflight.ts';
@@ -177,7 +176,6 @@ type VerifyResult = {
   materialized?: boolean;
   serveFailure?: boolean;
   ranInstall?: boolean;
-  harnessBuild?: boolean;
 };
 
 /** Check the contract and load the entry page the way exploration and labeling will. */
@@ -195,53 +193,26 @@ export async function verifySetup(
   // cannot serve, run the agent's install.sh and read the contract again.
   const pinned: MiseInstall = await installMissingExactPins(checkout);
   const materialized = materializeMissingAppJson(checkout);
-  const harness: { installed?: string[]; materialized?: boolean; ranInstall?: boolean; harnessBuild?: boolean } = {
+  const harness: { installed?: string[]; materialized?: boolean; ranInstall?: boolean } = {
     ...(pinned.specs.length ? { installed: pinned.specs } : {}),
     ...(materialized ? { materialized: true } : {}),
   };
   let read = readAppJson(checkout);
   let ranInstall = false;
-  const runOpts = { sandbox: cfg.setup.sandbox, timeoutSeconds: Math.max(cfg.setup.startupSeconds, 600) };
   const installOnce = async () => {
     if (ranInstall) return undefined;
-    const result = await runInstallScript(checkout, runOpts);
+    const result = await runInstallScript(checkout, { sandbox: cfg.setup.sandbox, timeoutSeconds: Math.max(cfg.setup.startupSeconds, 600) });
     if (!result.ran) return undefined;
     ranInstall = true;
     harness.ranInstall = true;
     read = readAppJson(checkout);
     return result.error;
   };
-  const retryMissingImport = async (error: string | undefined) => {
-    if (!error || !(await installMissingImport(checkout, error, runOpts))) return error;
-    const second = await runInstallScript(checkout, runOpts);
-    read = readAppJson(checkout);
-    return second.error;
-  };
-  const buildIfUnserved = async () => {
-    if (!read.serveFailure) return;
-    const built = await ensureBuiltContract(checkout, runOpts);
-    if (built.published) {
-      harness.harnessBuild = true;
-      if (materializeMissingAppJson(checkout)) harness.materialized = true;
-      read = readAppJson(checkout);
-    }
-    return built.error;
-  };
   if (read.serveFailure) {
-    let installError = await installOnce();
-    if (installError) installError = await retryMissingImport(installError);
-    if (installError && read.serveFailure) {
-      await buildIfUnserved();
-      if (read.serveFailure) {
-        const mise = await checkMise(checkout);
-        return { v: failed([installError]), app: read.app, tools: mise.tools, ...harness, serveFailure: true };
-      }
-    } else if (read.serveFailure) {
-      const builtError = await buildIfUnserved();
-      if (read.serveFailure) {
-        const mise = await checkMise(checkout);
-        return { v: failed(builtError ? [builtError] : read.problems), app: read.app, tools: mise.tools, ...harness, serveFailure: true };
-      }
+    const installError = await installOnce();
+    if (installError) {
+      const mise = await checkMise(checkout);
+      return { v: failed([installError]), app: read.app, tools: mise.tools, ...(pinned.specs.length ? { installed: pinned.specs } : {}), ...(materialized ? { materialized: true } : {}), ranInstall: true, serveFailure: true };
     }
   }
   const { app, problems, serveFailure } = read;
@@ -298,9 +269,8 @@ export async function verifySetup(
   };
   const afterServeFailure = async (why: ServeFailure): Promise<VerifyResult> => {
     if (ranInstall) return blocked(why);
-    let installError = await installOnce();
+    const installError = await installOnce();
     if (!ranInstall) return blocked(why);
-    if (installError) installError = await retryMissingImport(installError);
     if (installError) return { v: failed([installError]), app: read.app, tools, ...harness, serveFailure: true as const };
     const again = read;
     if (!again.app || again.problems.length || again.serveFailure) return blocked(why);
@@ -474,7 +444,6 @@ export async function setupRepo(job: SetupJob): Promise<SetupRecord> {
     if (res.installed?.length) log({ type: 'harness', text: `mise install ${res.installed.join(' ')}` });
     if (res.materialized) log({ type: 'harness', text: 'wrote .ui-capture/app.json from start.sh or out/index.html already in the checkout' });
     if (res.ranInstall) log({ type: 'harness', text: 'ran .ui-capture/install.sh because the contract did not serve' });
-    if (res.harnessBuild) log({ type: 'harness', text: 'built from package.json because the contract did not serve' });
     log({ type: 'verification', round, mode: app?.mode, tools, ...verification });
   };
 
