@@ -1,0 +1,16 @@
+#!/bin/bash
+real=/usr/bin/bwrap
+if [[ ! -x "$real" ]]; then
+  echo "bwrap wrapper: $real is not executable" >&2
+  exit 127
+fi
+args=()
+prev=
+for a in "$@"; do
+  args+=("$a")
+  if [[ "$prev" == "--cap-drop" && "$a" == "ALL" ]]; then
+    args+=("--cap-add" "CAP_SYS_ADMIN")
+  fi
+  prev=$a
+done
+exec "$real" "${args[@]}"

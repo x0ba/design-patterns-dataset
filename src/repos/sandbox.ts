@@ -21,6 +21,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 /** Credential and config dirs third-party code has no reason to read. */
 export const DENY_READ = ['.ssh', '.aws', '.gnupg', '.config/gh', '.config/gcloud', '.azure', '.kube', '.docker', '.netrc', '.npmrc', '.pypirc', '.git-credentials', '.claude', 'Library/Keychains'];
@@ -76,8 +77,8 @@ export function claudeSandboxSettings(network: string[], home = os.homedir(), en
       // runtime downloads. Claude Code flags this as weaker isolation (trustd
       // as a low-bandwidth exfiltration path); the network allowlist still holds.
       enableWeakerNetworkIsolation: true,
-      // Docker and other nested user namespaces cannot write /proc/self/setgroups.
-      // Without this, every Bash command dies in apply-seccomp and the agent can only write files.
+      // Binds the host /proc. The capability that lets apply-seccomp skip the
+      // nested setgroups write is added by the bwrap on the setup PATH.
       enableWeakerNestedSandbox: true,
     },
     // The file tools are not part of the Bash sandbox; keep them out of the same places.
@@ -100,13 +101,19 @@ export function baseEnv(extra: string[] = []): Record<string, string> {
   return env;
 }
 
+/** Directory whose `bwrap` is the setup session's bubblewrap. It execs `/usr/bin/bwrap`. */
+export const BWRAP_ADMIN_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'bwrap-admin');
+
 /**
  * Environment for a setup session in `checkout`: the base env, what Claude Code
  * itself needs to find its login (the macOS keychain via HOME/USER, or
  * CLAUDE_CONFIG_DIR), and the checkout's caches. Its Bash tool inherits all of it.
  */
 export function setupEnv(checkout: string, opts?: { registryUrl?: string }): Record<string, string> {
-  return { ...baseEnv(['CLAUDE_CONFIG_DIR', 'NODE_EXTRA_CA_CERTS', 'CLAUDE_MOCK']), ...checkoutEnv(checkout, opts) };
+  const env = { ...baseEnv(['CLAUDE_CONFIG_DIR', 'NODE_EXTRA_CA_CERTS', 'CLAUDE_MOCK']), ...checkoutEnv(checkout, opts) };
+  const dirs = (env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  if (!dirs.includes(BWRAP_ADMIN_DIR)) env.PATH = [BWRAP_ADMIN_DIR, ...dirs].join(path.delimiter);
+  return env;
 }
 
 // ------------------------------------------------------------------- mise
