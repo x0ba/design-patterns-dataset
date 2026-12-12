@@ -100,6 +100,29 @@ export function baseEnv(extra: string[] = []): Record<string, string> {
   return env;
 }
 
+const BUILD_TOOLS = ['make', 'g++', 'python3'] as const;
+const BUILD_TOOL_DIRS = ['/usr/bin', '/bin', '/usr/local/bin'];
+
+function toolOnPath(envPath: string, tool: string): boolean {
+  return envPath.split(path.delimiter).some((d) => {
+    if (!d) return false;
+    try { fs.accessSync(path.join(d, tool), fs.constants.X_OK); return true; } catch { return false; }
+  });
+}
+
+export function withBuildTools(envPath: string): string {
+  const parts = envPath.split(path.delimiter).filter(Boolean);
+  for (const tool of BUILD_TOOLS) {
+    if (toolOnPath(parts.join(path.delimiter), tool)) continue;
+    for (const dir of BUILD_TOOL_DIRS) {
+      try { fs.accessSync(path.join(dir, tool), fs.constants.X_OK); } catch { continue; }
+      if (!parts.includes(dir)) parts.push(dir);
+      break;
+    }
+  }
+  return parts.join(path.delimiter);
+}
+
 /**
  * Environment for a setup session in `checkout`: the base env, what Claude Code
  * itself needs to find its login (the macOS keychain via HOME/USER, or

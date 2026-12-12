@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 source .cursor/cloud-agent/lib.sh
 
 as_root apt-get update
-as_root apt-get install -y bubblewrap socat ca-certificates curl git-lfs
+as_root apt-get install -y bubblewrap socat ca-certificates curl git-lfs build-essential python3
 
 if [ ! -x "${AGENT_HOME}/.local/bin/mise" ]; then
   as_agent bash -lc 'curl -fsSL https://mise.run | sh'

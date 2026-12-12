@@ -55,7 +55,7 @@ export interface ReposConfig {
 }
 
 export interface ScreenResult {
-  kind: 'application' | 'library' | 'framework' | 'template' | 'website' | 'cli' | 'extension' | 'mobile' | 'collection' | 'other';
+  kind: 'application' | 'library' | 'framework' | 'template' | 'website' | 'cli' | 'extension' | 'mobile' | 'collection' | 'desktop' | 'other';
   runnable: 'static' | 'server' | 'needs-services' | 'needs-external' | 'unclear';
   domain: string;
   reason: string;

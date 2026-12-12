@@ -23,7 +23,7 @@ import { writeFileAtomicSync } from '../atomic-fs.ts';
 import type { LocalServer } from '../pipeline/serve.ts';
 import { isAppPath } from '../pipeline/steps.ts';
 import { INNER_SCRIPT, PortBridge } from './netbridge.ts';
-import { BWRAP, baseEnv, bwrapArgs, checkoutEnv, findMise, miseEnv, runtimeEnv, runtimeProfile, runtimeSandboxKind } from './sandbox.ts';
+import { BWRAP, baseEnv, bwrapArgs, checkoutEnv, findMise, miseEnv, runtimeEnv, runtimeProfile, runtimeSandboxKind, withBuildTools } from './sandbox.ts';
 
 export class ServeFailure extends Error {
   constructor(message: string) {
@@ -359,34 +359,46 @@ export function logTail(file: string, lines = 40): string {
   try { return fs.readFileSync(file, 'utf8').split('\n').slice(-lines).join('\n').trim(); } catch { return ''; }
 }
 
+export interface CheckoutRun {
+  sandbox: boolean;
+  timeoutSeconds: number;
+  /** Defaults to the checkout. Must stay inside it. */
+  cwd?: string;
+  label?: string;
+}
+
 /**
- * Run `.ui-capture/install.sh` once. The script is the agent's build, so it gets
- * network (registries) and a write jail: the checkout is writable, credential
- * dirs are hidden, and the environment is the setup allowlist. A symlink that
- * leaves the checkout is not a script.
+ * Run a command in the checkout jail: network on, writes only in the checkout,
+ * credential dirs hidden. `argv` is the program inside the jail, not a shell string.
  */
-export async function runInstallScript(checkout: string, opts: { sandbox: boolean; timeoutSeconds: number }): Promise<{ ran: boolean; error?: string }> {
-  const script = path.join(checkout, CONTRACT_DIR, 'install.sh');
-  if (!fileInsideCheckout(checkout, script)) return { ran: false };
+export async function runInCheckout(checkout: string, argv: string[], opts: CheckoutRun): Promise<{ ran: boolean; error?: string }> {
+  const label = opts.label ?? 'command';
+  const cwd = opts.cwd ?? checkout;
+  const root = realpathOf(checkout);
+  const cwdReal = realpathOf(cwd);
+  if (!(cwdReal === root || cwdReal.startsWith(root + path.sep))) return { ran: false, error: `${label} did not run: cwd is outside the checkout` };
+  if (!argv.length || argv.some((a) => a.includes('\0'))) return { ran: false, error: `${label} did not run: empty command` };
   const kind = opts.sandbox ? runtimeSandboxKind() : undefined;
-  if (opts.sandbox && !kind) return { ran: true, error: 'install.sh did not run: no sandbox on this machine' };
+  if (opts.sandbox && !kind) return { ran: true, error: `${label} did not run: no sandbox on this machine` };
   const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ui-capture-install-'));
   const logFile = path.join(runDir, 'install.log');
   const logFd = fs.openSync(logFile, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
-  let cmd = '/bin/bash';
-  let args = [script];
+  let cmd = argv[0];
+  let args = argv.slice(1);
   if (kind === 'sandbox-exec') {
     const profileFile = path.join(runDir, 'profile.sb');
     fs.writeFileSync(profileFile, runtimeProfile([checkout], os.homedir(), { network: true }));
     cmd = '/usr/bin/sandbox-exec';
-    args = ['-f', profileFile, '/bin/bash', script];
+    args = ['-f', profileFile, ...argv];
   } else if (kind === 'bwrap') {
     cmd = BWRAP;
-    args = [...bwrapArgs([checkout], checkout, os.homedir(), { network: true }), '--chdir', checkout, '--', '/bin/bash', script];
+    args = [...bwrapArgs([checkout], checkout, os.homedir(), { network: true }), '--chdir', cwdReal, '--', ...argv];
   }
+  const env = { ...baseEnv(), ...checkoutEnv(checkout) };
+  env.PATH = withBuildTools(env.PATH ?? '');
   const proc = spawn(cmd, args, {
-    cwd: checkout,
-    env: { ...baseEnv(), ...checkoutEnv(checkout) },
+    cwd: cwdReal,
+    env,
     detached: true,
     stdio: ['ignore', logFd, logFd],
   });
@@ -402,12 +414,24 @@ export async function runInstallScript(checkout: string, opts: { sandbox: boolea
     killGroup(proc, 'SIGKILL');
     const tail = logTail(logFile);
     fs.rmSync(runDir, { recursive: true, force: true });
-    return { ran: true, error: `install.sh did not finish within ${opts.timeoutSeconds}s\n${tail}` };
+    return { ran: true, error: `${label} did not finish within ${opts.timeoutSeconds}s\n${tail}` };
   }
   const tail = logTail(logFile);
   fs.rmSync(runDir, { recursive: true, force: true });
-  if (code !== 0) return { ran: true, error: `install.sh exited ${code}\n${tail}` };
+  if (code !== 0) return { ran: true, error: `${label} exited ${code}\n${tail}` };
   return { ran: true };
+}
+
+/**
+ * Run `.ui-capture/install.sh` once. The script is the agent's build, so it gets
+ * network (registries) and a write jail: the checkout is writable, credential
+ * dirs are hidden, and the environment is the setup allowlist. A symlink that
+ * leaves the checkout is not a script.
+ */
+export async function runInstallScript(checkout: string, opts: { sandbox: boolean; timeoutSeconds: number }): Promise<{ ran: boolean; error?: string }> {
+  const script = path.join(checkout, CONTRACT_DIR, 'install.sh');
+  if (!fileInsideCheckout(checkout, script)) return { ran: false };
+  return runInCheckout(checkout, ['/bin/bash', script], { ...opts, label: 'install.sh' });
 }
 
 /** Environment for start.sh: no inherited secrets, caches and temp inside the checkout. */
